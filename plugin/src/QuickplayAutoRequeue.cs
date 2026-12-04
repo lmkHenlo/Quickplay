@@ -17,6 +17,7 @@ namespace Quickplay
             None,
             ImmediateRequeue,
             PauseMenuRequeue,
+            ManualDisconnectRequeue,
             LobbyClosedCountdown,
             TimedOutCountdown
         }
@@ -176,7 +177,12 @@ namespace Quickplay
             RunDrivingRangeCountdownAsync(delay).Forget();
         }
 
-        internal static void OnDisconnectReason(DisconnectReason reason)
+        /// <summary>
+        /// Harmony prefix for BNetworkManager.DisplayDisconnectReasonMessage(DisconnectReason).
+        /// Returns false only when Quickplay replaces the vanilla 1-button disconnect modal with a
+        /// 2-button modal offering one-click "Find new match" alongside "OK".
+        /// </summary>
+        internal static bool OnDisconnectReason(DisconnectReason reason)
         {
             if (reason == DisconnectReason.KickedFromLobby || reason == DisconnectReason.HostSanction)
             {
@@ -188,38 +194,165 @@ namespace Quickplay
                 }
 
                 CancelActiveCountdown($"Disconnected ({reason})");
-                return;
+                return true;
             }
 
             bool isLobbyClosed = reason == DisconnectReason.LobbyClosed;
-            bool isTimedOut = reason == DisconnectReason.TimedOut
-                && Plugin.AutoRequeueOnTimeout != null
-                && Plugin.AutoRequeueOnTimeout.Value;
-
+            bool isTimedOut = reason == DisconnectReason.TimedOut;
             if (!isLobbyClosed && !isTimedOut)
             {
-                return;
+                return true;
             }
 
-            if (!Plugin.Enabled.Value
-                || !Plugin.AutoRequeueAfterMatch.Value
-                || !_isQuickplaySession
-                || !_hasEnteredOnlineGameScene
-                || NetworkServer.active)
+            if (Plugin.Enabled == null || !Plugin.Enabled.Value)
             {
+                Plugin.LogDebug($"Skipping disconnect auto-requeue ({reason}): Quickplay is disabled.");
+                return true;
+            }
+
+            if (NetworkServer.active)
+            {
+                Plugin.LogDebug($"Skipping disconnect auto-requeue ({reason}): local client is hosting.");
+                return true;
+            }
+
+            bool autoRequeueEligible = true;
+            string skipReason = null;
+
+            if (!Plugin.AutoRequeueAfterMatch.Value)
+            {
+                autoRequeueEligible = false;
+                skipReason = "AutoRequeueAfterMatch is false";
+            }
+            else if (isTimedOut && (Plugin.AutoRequeueOnTimeout == null || !Plugin.AutoRequeueOnTimeout.Value))
+            {
+                autoRequeueEligible = false;
+                skipReason = "AutoRequeueOnTimeout is false";
+            }
+            else if (!_isQuickplaySession)
+            {
+                autoRequeueEligible = false;
+                skipReason = "lobby was not joined via Quickplay";
+            }
+            else if (!_hasEnteredOnlineGameScene)
+            {
+                autoRequeueEligible = false;
+                skipReason = "client had not entered an online game scene";
+            }
+
+            if (autoRequeueEligible)
+            {
+                CancelActiveCountdown(isLobbyClosed ? "Host closed lobby" : "Connection to host timed out");
+                _pendingDrivingRangeCountdown = false;
+                _playedActiveCourse = false;
+
+                int delay = GetDelaySeconds();
+                _pendingMainMenuAction = delay <= 0
+                    ? PendingMainMenuAction.ImmediateRequeue
+                    : (isLobbyClosed ? PendingMainMenuAction.LobbyClosedCountdown : PendingMainMenuAction.TimedOutCountdown);
+
+                Plugin.LogDebug($"Quickplay lobby disconnected ({reason}); scheduled {_pendingMainMenuAction} on main menu (delay={delay}s).");
+                return true;
+            }
+
+            Plugin.LogDebug($"Skipping disconnect auto-requeue ({reason}): {skipReason}.");
+
+            // Offer a manual one-click "Find new match" button alongside "OK" on LobbyClosed/TimedOut modals
+            // when auto-requeue is not active for this disconnect.
+            if (!BNetworkManager.CurrentlyPlayingOffline
+                && !BNetworkManager.IsOfflineOrLoggedOut
+                && _pendingMainMenuAction == PendingMainMenuAction.None)
+            {
+                ShowManualDisconnectRequeueModal(reason);
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void ShowManualDisconnectRequeueModal(DisconnectReason reason)
+        {
+            Debug.Log($"Client is about to be disconnected due to reason: {reason}");
+            string message = LocalizationManager.GetString(StringTable.UI, $"DISCONNECT_{reason}");
+            bool acted = false;
+
+            FullScreenMessage.Hide();
+            FullScreenMessage.Show(
+                new FullScreenMessage.MessageOptions(message, null, false),
+                new FullScreenMessage.ButtonEntry(
+                    QuickplayLocalization.Get(QuickplayTextKey.FindNewMatch),
+                    () =>
+                    {
+                        if (acted)
+                        {
+                            return;
+                        }
+
+                        acted = true;
+                        TriggerRequeueFromDisconnectModal(reason);
+                    },
+                    false,
+                    true,
+                    false
+                ),
+                new FullScreenMessage.ButtonEntry(
+                    Localization.UI.MISC_Ok,
+                    () =>
+                    {
+                        if (acted)
+                        {
+                            return;
+                        }
+
+                        acted = true;
+                        FullScreenMessage.Hide();
+                    },
+                    true,
+                    false,
+                    false
+                )
+            );
+
+            Plugin.LogDebug($"Displayed manual disconnect modal ({reason}) with one-click 'Find new match' button.");
+        }
+
+        private static void TriggerRequeueFromDisconnectModal(DisconnectReason reason)
+        {
+            FullScreenMessage.Hide();
+
+            if (Plugin.Enabled == null || !Plugin.Enabled.Value)
+            {
+                Plugin.LogDebug($"Ignoring disconnect modal 'Find new match' ({reason}): Quickplay is disabled.");
                 return;
             }
 
-            CancelActiveCountdown(isLobbyClosed ? "Host closed lobby" : "Connection to host timed out");
-            _pendingDrivingRangeCountdown = false;
-            _playedActiveCourse = false;
+            CancelActiveCountdown($"Disconnect modal Find new match ({reason})");
 
-            int delay = GetDelaySeconds();
-            _pendingMainMenuAction = delay <= 0
-                ? PendingMainMenuAction.ImmediateRequeue
-                : (isLobbyClosed ? PendingMainMenuAction.LobbyClosedCountdown : PendingMainMenuAction.TimedOutCountdown);
+            if (SingletonBehaviour<MainMenu>.HasInstance)
+            {
+                MainMenu mainMenu = SingletonBehaviour<MainMenu>.Instance;
+                bool loadingDone = !LoadingScreen.IsVisible && !LoadingScreen.IsFadingScreenIn && !LoadingScreen.IsFadingScreenOut;
+                bool networkIdle = !NetworkClient.active && !NetworkServer.active;
+                bool eosIdle = BEosLobbyManager.CurrentLobby == null
+                    || BEosLobbyManager.CurrentLobby.ProcessStatus == BEosLobby.OngoingProcessStatus.None;
 
-            Plugin.LogDebug($"Quickplay lobby disconnected ({reason}); scheduled {_pendingMainMenuAction} on main menu (delay={delay}s).");
+                if (loadingDone && networkIdle && eosIdle && !QuickplayController.IsRunning)
+                {
+                    Plugin.LogDebug($"Disconnect modal 'Find new match' ({reason}) starting Quickplay immediately on main menu.");
+                    QuickplayController.StartQuickplay(mainMenu);
+                }
+                else
+                {
+                    Plugin.LogDebug($"Disconnect modal 'Find new match' ({reason}) waiting for disconnect teardown before starting Quickplay.");
+                    HandlePendingMainMenuActionAsync(mainMenu, PendingMainMenuAction.ManualDisconnectRequeue).Forget();
+                }
+
+                return;
+            }
+
+            // Clicked while still transitioning back to MainMenu; OnMainMenuLoaded will pick it up.
+            Plugin.LogDebug($"Disconnect modal 'Find new match' ({reason}) queued for main menu load.");
+            _pendingMainMenuAction = PendingMainMenuAction.ManualDisconnectRequeue;
         }
 
         internal static void TriggerImmediateRequeueFromPauseMenu()
@@ -234,8 +367,8 @@ namespace Quickplay
                 return;
             }
 
-            Plugin.LogDebug("Pause Menu 'Find New Match' clicked; exiting to main menu to start Quickplay.");
-            CancelActiveCountdown("Pause menu Find New Match");
+            Plugin.LogDebug("Pause Menu 'Find new match' clicked; exiting to main menu to start Quickplay.");
+            CancelActiveCountdown("Pause menu Find new match");
             _pendingDrivingRangeCountdown = false;
             _playedActiveCourse = false;
             _pendingMainMenuAction = PendingMainMenuAction.PauseMenuRequeue;
@@ -334,6 +467,7 @@ namespace Quickplay
                 // Don't clobber an active error/disconnect dialog.
                 if (FullScreenMessage.IsDisplayingError)
                 {
+                    Plugin.LogDebug("Skipping Driving Range auto-requeue countdown: an error/disconnect dialog is displayed.");
                     return;
                 }
 
@@ -386,12 +520,27 @@ namespace Quickplay
                 {
                     ct.ThrowIfCancellationRequested();
 
-                    if (!SingletonBehaviour<DrivingRangeManager>.HasInstance
-                        || !NetworkClient.active
-                        || NetworkServer.active
-                        || !FullScreenMessage.IsDisplayingAnyMessage
-                        || FullScreenMessage.IsDisplayingError)
+                    if (!SingletonBehaviour<DrivingRangeManager>.HasInstance)
                     {
+                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: left Driving Range.");
+                        return;
+                    }
+
+                    if (!NetworkClient.active || NetworkServer.active)
+                    {
+                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: client disconnected or hosting.");
+                        return;
+                    }
+
+                    if (!FullScreenMessage.IsDisplayingAnyMessage)
+                    {
+                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: prompt was dismissed.");
+                        return;
+                    }
+
+                    if (FullScreenMessage.IsDisplayingError)
+                    {
+                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: an error dialog appeared.");
                         return;
                     }
 
@@ -471,49 +620,68 @@ namespace Quickplay
                 // Yield one frame so MainMenu's own sanction/invite completion callbacks run first.
                 await UniTask.Yield(PlayerLoopTiming.Update, ct);
 
-                bool isManualPauseRequeue = action == PendingMainMenuAction.PauseMenuRequeue;
-                if (mainMenu == null
-                    || ct.IsCancellationRequested
-                    || !Plugin.Enabled.Value
-                    || (!isManualPauseRequeue && !Plugin.AutoRequeueAfterMatch.Value))
+                bool isManualRequeue = action == PendingMainMenuAction.PauseMenuRequeue
+                    || action == PendingMainMenuAction.ManualDisconnectRequeue;
+                if (mainMenu == null || ct.IsCancellationRequested)
                 {
+                    return;
+                }
+
+                if (Plugin.Enabled == null || !Plugin.Enabled.Value)
+                {
+                    Plugin.LogDebug($"Skipping {action} on main menu: Quickplay is disabled.");
+                    return;
+                }
+
+                if (!isManualRequeue && !Plugin.AutoRequeueAfterMatch.Value)
+                {
+                    Plugin.LogDebug($"Skipping {action} on main menu: AutoRequeueAfterMatch is false.");
                     return;
                 }
 
                 if (BNetworkManager.IsOfflineOrLoggedOut)
                 {
-                    Plugin.LogDebug("Skipping auto-requeue on main menu: offline or logged out.");
+                    Plugin.LogDebug($"Skipping {action} on main menu: offline or logged out.");
                     return;
                 }
 
                 if (!string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu))
                 {
-                    Plugin.LogDebug("Skipping auto-requeue on main menu: Steam/EOS preset lobby connect is pending.");
+                    Plugin.LogDebug($"Skipping {action} on main menu: Steam/EOS preset lobby connect is pending.");
                     return;
                 }
 
                 if (HasPendingSanctions(mainMenu))
                 {
-                    Plugin.LogDebug("Skipping auto-requeue on main menu: player sanction message is pending.");
+                    Plugin.LogDebug($"Skipping {action} on main menu: player sanction message is pending.");
                     return;
                 }
 
-                if (isManualPauseRequeue && FullScreenMessage.IsDisplayingError)
+                if (isManualRequeue && FullScreenMessage.IsDisplayingError)
                 {
-                    Plugin.LogDebug("Skipping Pause Menu requeue on main menu: an error/kick dialog is displayed.");
+                    Plugin.LogDebug($"Skipping {action} on main menu: an error/kick dialog is displayed.");
                     return;
                 }
 
-                if (QuickplayController.IsRunning || NetworkClient.active || NetworkServer.active)
+                if (QuickplayController.IsRunning)
                 {
+                    Plugin.LogDebug($"Skipping {action} on main menu: Quickplay is already running.");
                     return;
                 }
 
-                if (action == PendingMainMenuAction.ImmediateRequeue || isManualPauseRequeue)
+                if (NetworkClient.active || NetworkServer.active)
                 {
-                    Plugin.LogDebug(isManualPauseRequeue
+                    Plugin.LogDebug($"Skipping {action} on main menu: a network session is already active.");
+                    return;
+                }
+
+                if (action == PendingMainMenuAction.ImmediateRequeue || isManualRequeue)
+                {
+                    Plugin.LogDebug(action == PendingMainMenuAction.PauseMenuRequeue
                         ? "Pause Menu 'Find new match' starting Quickplay on main menu."
-                        : "Auto-requeue starting Quickplay on main menu.");
+                        : action == PendingMainMenuAction.ManualDisconnectRequeue
+                            ? "Disconnect modal 'Find new match' starting Quickplay on main menu."
+                            : "Auto-requeue starting Quickplay on main menu.");
                     FullScreenMessage.Hide();
                     QuickplayController.StartQuickplay(mainMenu);
                     return;
@@ -576,14 +744,32 @@ namespace Quickplay
                 {
                     ct.ThrowIfCancellationRequested();
 
-                    if (mainMenu == null
-                        || QuickplayController.IsRunning
-                        || NetworkClient.active
-                        || NetworkServer.active
-                        || !string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu)
-                        || !FullScreenMessage.IsDisplayingAnyMessage
-                        || FullScreenMessage.IsDisplayingError)
+                    if (mainMenu == null)
                     {
+                        return;
+                    }
+
+                    if (!string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu))
+                    {
+                        Plugin.LogDebug($"Aborted {action} countdown: Steam/EOS preset lobby invite is pending.");
+                        return;
+                    }
+
+                    if (QuickplayController.IsRunning || NetworkClient.active || NetworkServer.active)
+                    {
+                        Plugin.LogDebug($"Aborted {action} countdown: Quickplay or a network session became active.");
+                        return;
+                    }
+
+                    if (FullScreenMessage.IsDisplayingError)
+                    {
+                        Plugin.LogDebug($"Aborted {action} countdown: an error dialog appeared.");
+                        return;
+                    }
+
+                    if (!FullScreenMessage.IsDisplayingAnyMessage)
+                    {
+                        Plugin.LogDebug($"Aborted {action} countdown: prompt was dismissed.");
                         return;
                     }
 
@@ -608,12 +794,21 @@ namespace Quickplay
                     return;
                 }
 
-                if (BNetworkManager.IsOfflineOrLoggedOut
-                    || !string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu)
-                    || QuickplayController.IsRunning
-                    || NetworkClient.active
-                    || NetworkServer.active)
+                if (BNetworkManager.IsOfflineOrLoggedOut)
                 {
+                    Plugin.LogDebug($"Aborted {action} after countdown: offline or logged out.");
+                    return;
+                }
+
+                if (!string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu))
+                {
+                    Plugin.LogDebug($"Aborted {action} after countdown: Steam/EOS preset lobby invite is pending.");
+                    return;
+                }
+
+                if (QuickplayController.IsRunning || NetworkClient.active || NetworkServer.active)
+                {
+                    Plugin.LogDebug($"Aborted {action} after countdown: Quickplay or a network session became active.");
                     return;
                 }
 

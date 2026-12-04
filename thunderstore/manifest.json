@@ -1,8 +1,8 @@
 {
   "name": "Quickplay",
-  "version_number": "0.1.0",
+  "version_number": "0.1.1",
   "website_url": "https://github.com/lmkHenlo/Quickplay",
-  "description": "Adds a Quickplay main menu button, a pause menu Find new match button, configurable matchmaking filters, and optional post-match auto-requeue to jump into the best available public lobby.",
+  "description": "Adds a Quickplay button to jump straight into the best public lobby, with configurable filters, in-game lobby hopping, and optional auto-requeue.",
   "dependencies": [
     "BepInEx-BepInExPack-5.4.2305"
   ]

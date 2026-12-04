@@ -19,7 +19,7 @@ namespace Quickplay
     {
         public const string PluginGuid = "com.lmkhenlo.quickplay";
         public const string PluginName = "Quickplay";
-        public const string PluginVersion = "0.1.0";
+        public const string PluginVersion = "0.1.1";
 
         internal static ManualLogSource Log { get; private set; }
 

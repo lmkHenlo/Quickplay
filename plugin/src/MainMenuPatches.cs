@@ -98,15 +98,16 @@ namespace Quickplay
 
         [HarmonyPatch("DisplayDisconnectReasonMessage", new[] { typeof(DisconnectReason) })]
         [HarmonyPrefix]
-        private static void DisplayDisconnectReasonMessagePrefix(DisconnectReason reason)
+        private static bool DisplayDisconnectReasonMessagePrefix(DisconnectReason reason)
         {
             try
             {
-                QuickplayAutoRequeue.OnDisconnectReason(reason);
+                return QuickplayAutoRequeue.OnDisconnectReason(reason);
             }
             catch (Exception ex)
             {
                 Plugin.Log.LogError("Error in BNetworkManager.DisplayDisconnectReasonMessage prefix: " + ex);
+                return true;
             }
         }
     }

@@ -29,6 +29,7 @@ namespace Quickplay
         private const float LeaveLobbyTimeoutSeconds = 5.0f;
         private const float SanctionCheckTimeoutSeconds = 6.0f;
         private const float MirrorConnectTimeoutSeconds = 15.0f;
+        private const float PreFadeCancelGraceSeconds = 0.5f;
         private const double FailedLobbyCacheDurationSeconds = 30.0;
 
         private static readonly Regex RichTextTagRegex = new Regex("<[^>]+>", RegexOptions.Compiled);
@@ -279,6 +280,7 @@ namespace Quickplay
                     }
 
                     QuickplayCandidate candidate = candidates[i];
+                    double joiningStatusShownAt = Time.realtimeSinceStartupAsDouble;
                     ShowProgressMessage(FormatJoiningStatus(candidate, i + 1, attempts), ct);
 
                     string searchOwnerStr = candidate.Lobby.OwnerId != null && candidate.Lobby.OwnerId.IsValid()
@@ -345,6 +347,21 @@ namespace Quickplay
                         RecordFailedLobby(candidate.Lobby.Id);
                         await SafeLeaveCurrentEosLobbyAsync();
                         continue;
+                    }
+
+                    // Keep the matched-lobby info modal visible and cancelable (Esc / B / Cancel) for at least
+                    // PreFadeCancelGraceSeconds before LoadingScreen fades in and locks input (0 ms extra delay if
+                    // EOS join + sanction check already took >= 0.5s).
+                    double remainingCancelGrace = PreFadeCancelGraceSeconds - (Time.realtimeSinceStartupAsDouble - joiningStatusShownAt);
+                    if (remainingCancelGrace > 0.01)
+                    {
+                        Plugin.LogDebug($"Holding {remainingCancelGrace:F2}s pre-fade cancel grace before loading screen fade-in.");
+                        await UniTask.WaitForSeconds((float)remainingCancelGrace, true, PlayerLoopTiming.Update, ct, false);
+                        if (ct.IsCancellationRequested || mainMenu == null)
+                        {
+                            await SafeLeaveCurrentEosLobbyAsync();
+                            return;
+                        }
                     }
 
                     // EOS lobby joined and verified clean -> hand off directly to Mirror over EosKcpTransport
