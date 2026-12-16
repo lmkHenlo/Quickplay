@@ -9,6 +9,7 @@ namespace Quickplay
     {
         Quickplay,
         FindNewMatch,
+        WaitingForPreviousConnection,
         Searching,
         MeasuringLatency,
         Joining,
@@ -38,6 +39,7 @@ namespace Quickplay
         {
             { QuickplayTextKey.Quickplay, "Quickplay" },
             { QuickplayTextKey.FindNewMatch, "Find new match" },
+            { QuickplayTextKey.WaitingForPreviousConnection, "Waiting for previous connection to finish..." },
             { QuickplayTextKey.Searching, "Searching for a lobby..." },
             { QuickplayTextKey.MeasuringLatency, "Measuring latency..." },
             { QuickplayTextKey.Joining, "Joining \"{0}\"..." },
@@ -70,6 +72,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "快速匹配" },
                         { QuickplayTextKey.FindNewMatch, "寻找新对局" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "正在等待上一次连接结束..." },
                         { QuickplayTextKey.Searching, "正在搜索大厅..." },
                         { QuickplayTextKey.MeasuringLatency, "正在测量延迟..." },
                         { QuickplayTextKey.Joining, "正在加入“{0}”..." },
@@ -98,6 +101,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "快速配對" },
                         { QuickplayTextKey.FindNewMatch, "尋找新對戰" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "正在等待上一次連線結束..." },
                         { QuickplayTextKey.Searching, "正在搜尋大廳..." },
                         { QuickplayTextKey.MeasuringLatency, "正在測量延遲..." },
                         { QuickplayTextKey.Joining, "正在加入「{0}」..." },
@@ -126,6 +130,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Partie rapide" },
                         { QuickplayTextKey.FindNewMatch, "Trouver une partie" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "En attente de la fin de la connexion précédente..." },
                         { QuickplayTextKey.Searching, "Recherche d'un salon..." },
                         { QuickplayTextKey.MeasuringLatency, "Mesure de la latence..." },
                         { QuickplayTextKey.Joining, "Connexion à « {0} »..." },
@@ -154,6 +159,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Schnellspiel" },
                         { QuickplayTextKey.FindNewMatch, "Spiel suchen" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Warte auf Abschluss der vorherigen Verbindung..." },
                         { QuickplayTextKey.Searching, "Suche nach einer Lobby..." },
                         { QuickplayTextKey.MeasuringLatency, "Latenz wird gemessen..." },
                         { QuickplayTextKey.Joining, "Trete „{0}“ bei..." },
@@ -182,6 +188,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Main Cepat" },
                         { QuickplayTextKey.FindNewMatch, "Cari Pertandingan" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Menunggu koneksi sebelumnya selesai..." },
                         { QuickplayTextKey.Searching, "Mencari lobi..." },
                         { QuickplayTextKey.MeasuringLatency, "Mengukur latensi..." },
                         { QuickplayTextKey.Joining, "Bergabung ke \"{0}\"..." },
@@ -210,6 +217,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Partita rapida" },
                         { QuickplayTextKey.FindNewMatch, "Trova partita" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "In attesa del completamento della connessione precedente..." },
                         { QuickplayTextKey.Searching, "Ricerca di una lobby..." },
                         { QuickplayTextKey.MeasuringLatency, "Misurazione latenza..." },
                         { QuickplayTextKey.Joining, "Accesso a \"{0}\"..." },
@@ -238,6 +246,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "クイックプレイ" },
                         { QuickplayTextKey.FindNewMatch, "新しい試合を探す" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "前回の接続の終了を待っています..." },
                         { QuickplayTextKey.Searching, "ロビーを検索中..." },
                         { QuickplayTextKey.MeasuringLatency, "通信遅延を測定中..." },
                         { QuickplayTextKey.Joining, "「{0}」に参加中..." },
@@ -266,6 +275,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "빠른 대전" },
                         { QuickplayTextKey.FindNewMatch, "새 매치 찾기" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "이전 연결이 종료되기를 기다리는 중..." },
                         { QuickplayTextKey.Searching, "로비 검색 중..." },
                         { QuickplayTextKey.MeasuringLatency, "지연 시간 측정 중..." },
                         { QuickplayTextKey.Joining, "\"{0}\" 참가 중..." },
@@ -294,6 +304,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Main Pantas" },
                         { QuickplayTextKey.FindNewMatch, "Cari Perlawanan" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Menunggu sambungan sebelumnya selesai..." },
                         { QuickplayTextKey.Searching, "Mencari lobi..." },
                         { QuickplayTextKey.MeasuringLatency, "Mengukur kependaman..." },
                         { QuickplayTextKey.Joining, "Menyertai \"{0}\"..." },
@@ -322,6 +333,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Szybka gra" },
                         { QuickplayTextKey.FindNewMatch, "Znajdź mecz" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Oczekiwanie na zakończenie poprzedniego połączenia..." },
                         { QuickplayTextKey.Searching, "Szukanie lobby..." },
                         { QuickplayTextKey.MeasuringLatency, "Pomiar opóźnienia..." },
                         { QuickplayTextKey.Joining, "Dołączanie do „{0}”..." },
@@ -350,6 +362,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Partida rápida" },
                         { QuickplayTextKey.FindNewMatch, "Buscar partida" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Aguardando o término da conexão anterior..." },
                         { QuickplayTextKey.Searching, "Procurando um lobby..." },
                         { QuickplayTextKey.MeasuringLatency, "Medindo latência..." },
                         { QuickplayTextKey.Joining, "Entrando em \"{0}\"..." },
@@ -378,6 +391,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Быстрая игра" },
                         { QuickplayTextKey.FindNewMatch, "Найти матч" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Ожидание завершения предыдущего подключения..." },
                         { QuickplayTextKey.Searching, "Поиск лобби..." },
                         { QuickplayTextKey.MeasuringLatency, "Проверка задержки..." },
                         { QuickplayTextKey.Joining, "Вход в «{0}»..." },
@@ -406,6 +420,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Partida rápida" },
                         { QuickplayTextKey.FindNewMatch, "Buscar partida" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Esperando a que finalice la conexión anterior..." },
                         { QuickplayTextKey.Searching, "Buscando una sala..." },
                         { QuickplayTextKey.MeasuringLatency, "Midiendo latencia..." },
                         { QuickplayTextKey.Joining, "Uniéndose a \"{0}\"..." },
@@ -434,6 +449,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Partida rápida" },
                         { QuickplayTextKey.FindNewMatch, "Buscar partida" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Esperando a que finalice la conexión anterior..." },
                         { QuickplayTextKey.Searching, "Buscando una sala..." },
                         { QuickplayTextKey.MeasuringLatency, "Midiendo latencia..." },
                         { QuickplayTextKey.Joining, "Uniéndote a «{0}»..." },
@@ -462,6 +478,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "เล่นด่วน" },
                         { QuickplayTextKey.FindNewMatch, "หาแมตช์ใหม่" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "กำลังรอให้การเชื่อมต่อก่อนหน้าสิ้นสุด..." },
                         { QuickplayTextKey.Searching, "กำลังค้นหาล็อบบี้..." },
                         { QuickplayTextKey.MeasuringLatency, "กำลังวัดค่าปิง..." },
                         { QuickplayTextKey.Joining, "กำลังเข้าร่วม \"{0}\"..." },
@@ -490,6 +507,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Hızlı Oyun" },
                         { QuickplayTextKey.FindNewMatch, "Yeni Maç Bul" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Önceki bağlantının sonlanması bekleniyor..." },
                         { QuickplayTextKey.Searching, "Lobi aranıyor..." },
                         { QuickplayTextKey.MeasuringLatency, "Gecikme ölçülüyor..." },
                         { QuickplayTextKey.Joining, "\"{0}\" lobisine katılınıyor..." },
@@ -518,6 +536,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Швидка гра" },
                         { QuickplayTextKey.FindNewMatch, "Знайти матч" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Очікування завершення попереднього з'єднання..." },
                         { QuickplayTextKey.Searching, "Пошук лобі..." },
                         { QuickplayTextKey.MeasuringLatency, "Вимірювання затримки..." },
                         { QuickplayTextKey.Joining, "Приєднання до «{0}»..." },
@@ -546,6 +565,7 @@ namespace Quickplay
                     {
                         { QuickplayTextKey.Quickplay, "Chơi nhanh" },
                         { QuickplayTextKey.FindNewMatch, "Tìm trận mới" },
+                        { QuickplayTextKey.WaitingForPreviousConnection, "Đang chờ kết nối trước đó kết thúc..." },
                         { QuickplayTextKey.Searching, "Đang tìm phòng..." },
                         { QuickplayTextKey.MeasuringLatency, "Đang đo độ trễ..." },
                         { QuickplayTextKey.Joining, "Đang vào \"{0}\"..." },

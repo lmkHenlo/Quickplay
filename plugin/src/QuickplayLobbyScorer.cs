@@ -63,12 +63,40 @@ namespace Quickplay
 
     internal static class QuickplayLobbyScorer
     {
-        private const string DrivingRangeKey = "DrivingRange";
+        internal const string DrivingRangeKey = "DrivingRange";
         private const string PresetProGolfName = nameof(MatchSetupRules.Preset.ProGolf);
         private const string PresetCustomName = nameof(MatchSetupRules.Preset.Custom);
         private const string ItemsCustomName = nameof(MatchSetupRules.ItemsPreset.Custom);
         private const float UnknownPingPenalty = 190f;
         private const int MaxSteamPingLocationLength = 512;
+
+        private readonly struct LobbyRuleFlags
+        {
+            internal readonly bool IsProGolf;
+            internal readonly bool IsCustomRules;
+            internal readonly bool IsCustomItems;
+            internal readonly bool IsDevConsole;
+            internal bool IsCustomOrDevConsole => IsProGolf || IsCustomRules || IsCustomItems || IsDevConsole;
+
+            internal LobbyRuleFlags(bool isProGolf, bool isCustomRules, bool isCustomItems, bool isDevConsole)
+            {
+                IsProGolf = isProGolf;
+                IsCustomRules = isCustomRules;
+                IsCustomItems = isCustomItems;
+                IsDevConsole = isDevConsole;
+            }
+        }
+
+        private static LobbyRuleFlags ReadRuleFlags(BEosLobby lobby)
+        {
+            string rulesPreset = GetStringAttribute(lobby, BEosLobbyManager.lobbyRulesKey, null);
+            string itemsPreset = GetStringAttribute(lobby, BEosLobbyManager.lobbyItemsKey, null);
+            bool isProGolf = string.Equals(rulesPreset, PresetProGolfName, StringComparison.Ordinal);
+            bool isCustomRules = string.Equals(rulesPreset, PresetCustomName, StringComparison.Ordinal);
+            bool isCustomItems = string.Equals(itemsPreset, ItemsCustomName, StringComparison.Ordinal);
+            bool isDevConsole = GetBoolAttributeFailClosed(lobby, BEosLobbyManager.lobbyDevConsoleEnabled, false);
+            return new LobbyRuleFlags(isProGolf, isCustomRules, isCustomItems, isDevConsole);
+        }
 
         internal static List<QuickplayCandidate> RankCandidates(
             IEnumerable<BEosLobby> lobbies,
@@ -95,7 +123,7 @@ namespace Quickplay
             PreferredGameMode preferredMode = Plugin.PreferredMode.Value;
             bool deprioritizeCustom = Plugin.DeprioritizeCustomLobbies.Value;
             bool classicOnly = Plugin.ClassicOnly.Value;
-            bool allowProGolf = Plugin.AllowProGolf.Value;
+            bool excludeProGolf = Plugin.ExcludeProGolf.Value;
             bool excludeDevConsole = Plugin.ExcludeDevConsole.Value;
             int maxPingMs = Mathf.Clamp(Plugin.MaxPingMs.Value, 0, 500);
             int minPlayers = Mathf.Clamp(Plugin.MinPlayers.Value, 1, 16);
@@ -123,10 +151,10 @@ namespace Quickplay
                     continue;
                 }
 
-                string lobbyName = GetStringAttribute(lobby, "LOBBY_NAME", "-");
-                string courseName = GetStringAttribute(lobby, "COURSE_NAME", DrivingRangeKey);
-                int courseProgress = GetIntAttribute(lobby, "COURSE_PROGRESS", -1);
-                int courseLength = GetIntAttribute(lobby, "COURSE_LENGTH", -1);
+                string lobbyName = GetStringAttribute(lobby, BEosLobbyManager.lobbyNameKey, "-");
+                string courseName = GetStringAttribute(lobby, BEosLobbyManager.lobbyCourseKey, DrivingRangeKey);
+                int courseProgress = GetIntAttribute(lobby, BEosLobbyManager.lobbyCourseProgressKey, -1);
+                int courseLength = GetIntAttribute(lobby, BEosLobbyManager.lobbyCourseLengthKey, -1);
                 bool isActiveMatch = !string.Equals(courseName, DrivingRangeKey, StringComparison.Ordinal);
 
                 if (skipFinalHole && isActiveMatch && courseLength > 0 && courseProgress >= courseLength)
@@ -144,13 +172,12 @@ namespace Quickplay
                 GameMode gameMode = ParseGameMode(lobby);
                 bool isTeams = gameMode == GameMode.Teams;
 
-                string rulesPreset = GetStringAttribute(lobby, "GAME_RULES", null);
-                string itemsPreset = GetStringAttribute(lobby, "GAME_ITEMS", null);
-                bool isProGolf = string.Equals(rulesPreset, PresetProGolfName, StringComparison.Ordinal);
-                bool isCustomRules = string.Equals(rulesPreset, PresetCustomName, StringComparison.Ordinal);
-                bool isCustomItems = string.Equals(itemsPreset, ItemsCustomName, StringComparison.Ordinal);
-                bool isDevConsole = GetBoolAttributeFailClosed(lobby, "GAME_DEVCONSOLE", false);
-                bool isCustomOrDevConsole = isProGolf || isCustomRules || isCustomItems || isDevConsole;
+                LobbyRuleFlags ruleFlags = ReadRuleFlags(lobby);
+                bool isProGolf = ruleFlags.IsProGolf;
+                bool isCustomRules = ruleFlags.IsCustomRules;
+                bool isCustomItems = ruleFlags.IsCustomItems;
+                bool isDevConsole = ruleFlags.IsDevConsole;
+                bool isCustomOrDevConsole = ruleFlags.IsCustomOrDevConsole;
 
                 if (classicOnly && isCustomOrDevConsole)
                 {
@@ -158,7 +185,7 @@ namespace Quickplay
                     continue;
                 }
 
-                if (!allowProGolf && isProGolf)
+                if (excludeProGolf && isProGolf)
                 {
                     filteredOutByConfigCount++;
                     continue;
@@ -280,13 +307,13 @@ namespace Quickplay
                 return false;
             }
 
-            if (GetBoolAttributeFailClosed(lobby, "PASSWORD_REQUIRED", false))
+            if (GetBoolAttributeFailClosed(lobby, BEosLobbyManager.lobbyPasswordRequiredKey, false))
             {
                 rejectReason = "lobby now requires a password";
                 return false;
             }
 
-            int visibility = GetIntAttribute(lobby, "LOBBY_VISIBILITY", (int)LobbyMode.Public);
+            int visibility = GetIntAttribute(lobby, BEosLobbyManager.lobbyVisibilityKey, (int)LobbyMode.Public);
             if (visibility != (int)LobbyMode.Public)
             {
                 rejectReason = $"lobby visibility changed to {(LobbyMode)visibility}";
@@ -294,26 +321,21 @@ namespace Quickplay
             }
 
             // Re-validate hard rule/cheat filters against fresh EOS attributes to prevent stale-index bypasses.
-            string rulesPreset = GetStringAttribute(lobby, "GAME_RULES", null);
-            string itemsPreset = GetStringAttribute(lobby, "GAME_ITEMS", null);
-            bool isProGolf = string.Equals(rulesPreset, PresetProGolfName, StringComparison.Ordinal);
-            bool isCustomRules = string.Equals(rulesPreset, PresetCustomName, StringComparison.Ordinal);
-            bool isCustomItems = string.Equals(itemsPreset, ItemsCustomName, StringComparison.Ordinal);
-            bool isDevConsole = GetBoolAttributeFailClosed(lobby, "GAME_DEVCONSOLE", false);
+            LobbyRuleFlags ruleFlags = ReadRuleFlags(lobby);
 
-            if (Plugin.ClassicOnly != null && Plugin.ClassicOnly.Value && (isProGolf || isCustomRules || isCustomItems || isDevConsole))
+            if (Plugin.ClassicOnly != null && Plugin.ClassicOnly.Value && ruleFlags.IsCustomOrDevConsole)
             {
                 rejectReason = "lobby rules/console changed and no longer match ClassicOnly";
                 return false;
             }
 
-            if (Plugin.AllowProGolf != null && !Plugin.AllowProGolf.Value && isProGolf)
+            if (Plugin.ExcludeProGolf != null && Plugin.ExcludeProGolf.Value && ruleFlags.IsProGolf)
             {
-                rejectReason = "lobby rules changed to ProGolf while AllowProGolf is disabled";
+                rejectReason = "lobby rules changed to ProGolf while ExcludeProGolf is enabled";
                 return false;
             }
 
-            if (Plugin.ExcludeDevConsole != null && Plugin.ExcludeDevConsole.Value && isDevConsole)
+            if (Plugin.ExcludeDevConsole != null && Plugin.ExcludeDevConsole.Value && ruleFlags.IsDevConsole)
             {
                 rejectReason = "lobby now has Console Commands enabled";
                 return false;
@@ -346,12 +368,12 @@ namespace Quickplay
                 return false;
             }
 
-            if (GetBoolAttributeFailClosed(lobby, "PASSWORD_REQUIRED", false))
+            if (GetBoolAttributeFailClosed(lobby, BEosLobbyManager.lobbyPasswordRequiredKey, false))
             {
                 return false;
             }
 
-            int visibility = GetIntAttribute(lobby, "LOBBY_VISIBILITY", -1);
+            int visibility = GetIntAttribute(lobby, BEosLobbyManager.lobbyVisibilityKey, -1);
             if (visibility != (int)LobbyMode.Public)
             {
                 return false;
@@ -359,7 +381,7 @@ namespace Quickplay
 
             if (sanctionedSet != null)
             {
-                string joinCode = GetStringAttribute(lobby, "JOIN_CODE", null);
+                string joinCode = GetStringAttribute(lobby, BEosLobbyManager.lobbyJoinCodeKey, null);
                 if (!string.IsNullOrEmpty(joinCode) && sanctionedSet.Contains(joinCode))
                 {
                     return false;
@@ -367,7 +389,7 @@ namespace Quickplay
             }
 
             maxPlayers = lobby.MaxMembers > (uint)int.MaxValue ? int.MaxValue : (int)lobby.MaxMembers;
-            currentPlayers = GetIntAttribute(lobby, "PLAYER_COUNT", -1);
+            currentPlayers = GetIntAttribute(lobby, BEosLobbyManager.lobbyPlayerCountKey, -1);
             if (maxPlayers <= 1 || currentPlayers <= 0 || currentPlayers >= maxPlayers)
             {
                 return false;
@@ -386,7 +408,7 @@ namespace Quickplay
 
         private static GameMode ParseGameMode(BEosLobby lobby)
         {
-            string rawMode = GetStringAttribute(lobby, "GAME_MODE", null);
+            string rawMode = GetStringAttribute(lobby, BEosLobbyManager.lobbyGameModeKey, null);
             if (string.IsNullOrEmpty(rawMode))
             {
                 return GameMode.FreeForAll;
@@ -582,7 +604,7 @@ namespace Quickplay
             string localContinent,
             out string pingSource)
         {
-            string steamPingStr = GetStringAttribute(lobby, "STEAM_HOST_LOCATION", null);
+            string steamPingStr = GetStringAttribute(lobby, BEosLobbyManager.lobbySteamHostLocationKey, null);
             if (!string.IsNullOrEmpty(steamPingStr)
                 && steamPingStr.Length <= MaxSteamPingLocationLength
                 && SteamClient.IsValid)
@@ -608,7 +630,7 @@ namespace Quickplay
 
             if (hasLocalTimeZone)
             {
-                string hostTimeZone = GetStringAttribute(lobby, "TIME_ZONE", null);
+                string hostTimeZone = GetStringAttribute(lobby, BEosLobbyManager.lobbyTimeZoneKey, null);
                 if (!string.IsNullOrEmpty(hostTimeZone))
                 {
                     pingSource = "TZ";
@@ -684,20 +706,6 @@ namespace Quickplay
                     }
 
                     return (int)value;
-                }
-            }
-
-            return fallback;
-        }
-
-        internal static bool GetBoolAttribute(BEosLobby lobby, string key, bool fallback)
-        {
-            BEosAttribute attr;
-            if (lobby != null && lobby.Attributes.TryGetValue(key, out attr))
-            {
-                if (attr != null && attr.Type == AttributeType.Boolean)
-                {
-                    return attr.BoolValue;
                 }
             }
 

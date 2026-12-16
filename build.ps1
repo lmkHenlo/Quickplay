@@ -27,12 +27,16 @@ if (-not $BepInExCore) { $BepInExCore = Join-Path $GameDir "BepInEx/core" }
 if (-not (Test-Path (Join-Path $ManagedDir "GameAssembly.dll"))) { throw "GameAssembly.dll not found in '$ManagedDir'. Pass -GameDir or -ManagedDir." }
 if (-not (Test-Path (Join-Path $BepInExCore "BepInEx.dll"))) { throw "BepInEx.dll not found in '$BepInExCore'. Pass -BepInExCore (e.g. your r2modman profile's BepInEx/core folder)." }
 
-# Keep the plugin and manifest versions in step.
+# Keep the plugin, csproj, and manifest versions in step.
 $manifest = Get-Content (Join-Path $PSScriptRoot 'thunderstore/manifest.json') -Raw | ConvertFrom-Json
 $pluginSource = Get-Content (Join-Path $PSScriptRoot 'plugin/src/Plugin.cs') -Raw
+$csprojSource = Get-Content (Join-Path $PSScriptRoot 'plugin/Quickplay.csproj') -Raw
 if ($pluginSource -notmatch 'PluginVersion\s*=\s*"([^"]+)"') { throw 'PluginVersion not found in plugin/src/Plugin.cs.' }
-if ($Matches[1] -ne $manifest.version_number) {
-    throw "Version mismatch: Plugin.cs has $($Matches[1]), thunderstore/manifest.json has $($manifest.version_number)."
+$pluginVer = $Matches[1]
+if ($csprojSource -notmatch '<Version>([^<]+)</Version>') { throw '<Version> not found in plugin/Quickplay.csproj.' }
+$csprojVer = $Matches[1]
+if ($pluginVer -ne $manifest.version_number -or $csprojVer -ne $manifest.version_number) {
+    throw "Version mismatch: Plugin.cs=$pluginVer, Quickplay.csproj=$csprojVer, thunderstore/manifest.json=$($manifest.version_number)."
 }
 
 $pwshDir = Split-Path ([System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName)

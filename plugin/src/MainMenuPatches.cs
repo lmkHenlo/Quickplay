@@ -14,6 +14,9 @@ namespace Quickplay
         {
             try
             {
+                // PauseMenu scene is unloaded once MainMenu loads; release managed scene wrappers immediately.
+                PauseMenuQuickplayUI.ClearSceneReferences();
+
                 if (__instance == null || !Plugin.Enabled.Value)
                 {
                     return;
@@ -37,6 +40,7 @@ namespace Quickplay
             {
                 QuickplayAutoRequeue.CancelActiveCountdown("MainMenu destroyed");
                 QuickplayController.CancelActiveSession("MainMenu destroyed");
+                MainMenuQuickplayUI.ClearSceneReferences();
             }
             catch (Exception ex)
             {
@@ -88,6 +92,7 @@ namespace Quickplay
                     QuickplayController.RecordRecentlyLeftLobby(BEosLobbyManager.CurrentLobby.Id);
                 }
 
+                QuickplayEosSession.ClearActiveMatchedLobby();
                 QuickplayAutoRequeue.OnClientStopped();
             }
             catch (Exception ex)

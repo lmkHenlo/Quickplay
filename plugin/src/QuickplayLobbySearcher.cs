@@ -17,17 +17,20 @@ namespace Quickplay
         public int FilteredOutByConfigCount { get; }
         public int ExcludedByFailureCacheCount { get; }
         public bool UsedFailureCacheFallback { get; }
+        public bool UsedPass1Only { get; }
 
         public QuickplaySearchResult(
             List<QuickplayCandidate> candidates,
             int filteredOutByConfigCount,
             int excludedByFailureCacheCount = 0,
-            bool usedFailureCacheFallback = false)
+            bool usedFailureCacheFallback = false,
+            bool usedPass1Only = false)
         {
             Candidates = candidates ?? new List<QuickplayCandidate>();
             FilteredOutByConfigCount = filteredOutByConfigCount;
             ExcludedByFailureCacheCount = excludedByFailureCacheCount;
             UsedFailureCacheFallback = usedFailureCacheFallback;
+            UsedPass1Only = usedPass1Only;
         }
     }
 
@@ -91,7 +94,8 @@ namespace Quickplay
             HashSet<string> recentlyLeftLobbyIds,
             Action<string> onStatusChanged,
             CancellationToken cancellationToken,
-            bool allowInMemoryFailureCacheRetry = true)
+            bool allowInMemoryFailureCacheRetry = true,
+            bool skipPass1Regional = false)
         {
             ProductUserId localUserId = EOSManager.Instance != null
                 ? EOSManager.Instance.GetProductUserId()
@@ -103,7 +107,7 @@ namespace Quickplay
                 return new QuickplaySearchResult(new List<QuickplayCandidate>(), 0);
             }
 
-            await WaitForQueryRateLimitSlotAsync(cancellationToken, applyDebounce: true);
+            await WaitForQueryRateLimitSlotAsync(cancellationToken, applyDebounce: !skipPass1Regional);
 
             Dictionary<string, BEosLobby> discoveredById = new Dictionary<string, BEosLobby>(StringComparer.Ordinal);
             List<string> sanctionedCodes = GetSanctionedLobbyCodesSnapshot();
@@ -117,10 +121,10 @@ namespace Quickplay
             int regionalExcludedByFailure = 0;
 
             // Pass 1: Local region first to minimize latency and EOS API calls.
-            if (hasRegion)
+            if (hasRegion && !skipPass1Regional)
             {
                 List<LobbySearchSetParameterOptions> regionalParams = BuildBaseSearchParameters(sanctionedCodes);
-                regionalParams.Add(BEosLobbyManager.GetLobbySearchParameter("REGION", localRegion, ComparisonOp.Equal));
+                regionalParams.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyRegionKey, localRegion, ComparisonOp.Equal));
 
                 List<BEosLobby> regionalLobbies = await ExecuteFindLobbiesAsync(regionalParams, cancellationToken);
                 MergeLobbies(discoveredById, regionalLobbies);
@@ -165,23 +169,32 @@ namespace Quickplay
                     if (HasStrongRegionalCandidate(regionalRanked))
                     {
                         Plugin.LogDebug($"Strong regional candidate found ({regionalRanked[0].Lobby.Id}, ping={regionalRanked[0].EstimatedPingMs}ms({regionalRanked[0].PingSource}), active={regionalRanked[0].IsActiveMatch}); skipping global pass.");
-                        return new QuickplaySearchResult(regionalRanked, regionalFilteredOut, regionalExcludedByFailure, false);
+                        return new QuickplaySearchResult(
+                            regionalRanked,
+                            regionalFilteredOut,
+                            regionalExcludedByFailure,
+                            usedFailureCacheFallback: false,
+                            usedPass1Only: true
+                        );
                     }
                 }
             }
 
             // Pass 2: Global fallback (non-local regions, or unfiltered if region lookup failed).
-            if (onStatusChanged != null)
+            if (waitedForSteamPing && onStatusChanged != null)
             {
                 onStatusChanged(QuickplayLocalization.Get(QuickplayTextKey.Searching));
             }
 
-            await WaitForQueryRateLimitSlotAsync(cancellationToken, applyDebounce: false);
+            if (!skipPass1Regional)
+            {
+                await WaitForQueryRateLimitSlotAsync(cancellationToken, applyDebounce: false);
+            }
 
             List<LobbySearchSetParameterOptions> fallbackParams = BuildBaseSearchParameters(sanctionedCodes);
             if (hasRegion)
             {
-                fallbackParams.Add(BEosLobbyManager.GetLobbySearchParameter("REGION", localRegion, ComparisonOp.Notequal));
+                fallbackParams.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyRegionKey, localRegion, ComparisonOp.Notequal));
             }
 
             List<BEosLobby> fallbackLobbies = await ExecuteFindLobbiesAsync(fallbackParams, cancellationToken);
@@ -290,8 +303,8 @@ namespace Quickplay
 
             foreach (BEosLobby lobby in pass1Lobbies)
             {
-                string courseName = QuickplayLobbyScorer.GetStringAttribute(lobby, "COURSE_NAME", "DrivingRange");
-                if (!string.Equals(courseName, "DrivingRange", StringComparison.Ordinal))
+                string courseName = QuickplayLobbyScorer.GetStringAttribute(lobby, BEosLobbyManager.lobbyCourseKey, QuickplayLobbyScorer.DrivingRangeKey);
+                if (!string.Equals(courseName, QuickplayLobbyScorer.DrivingRangeKey, StringComparison.Ordinal))
                 {
                     return true;
                 }
@@ -304,7 +317,7 @@ namespace Quickplay
         {
             foreach (BEosLobby lobby in lobbies)
             {
-                string pingStr = QuickplayLobbyScorer.GetStringAttribute(lobby, "STEAM_HOST_LOCATION", null);
+                string pingStr = QuickplayLobbyScorer.GetStringAttribute(lobby, BEosLobbyManager.lobbySteamHostLocationKey, null);
                 if (!string.IsNullOrEmpty(pingStr))
                 {
                     return true;
@@ -449,32 +462,32 @@ namespace Quickplay
         {
             List<LobbySearchSetParameterOptions> parameters = new List<LobbySearchSetParameterOptions>(8);
 
-            parameters.Add(BEosLobbyManager.GetLobbySearchParameter("GAME_VERSION", Application.version, ComparisonOp.Equal));
+            parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyGameVersionKey, Application.version, ComparisonOp.Equal));
 
             if (LobbyBrowser.CanViewCrossplayLobbies())
             {
-                parameters.Add(BEosLobbyManager.GetLobbySearchParameter("PLATFORM", BEosLobbyManager.compatibleAccountTypesFilter, ComparisonOp.Anyof));
+                parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyPlatformKey, BEosLobbyManager.compatibleAccountTypesFilter, ComparisonOp.Anyof));
             }
             else
             {
-                parameters.Add(BEosLobbyManager.GetLobbySearchParameter("CROSSPLAY", false, ComparisonOp.Equal));
+                parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyCrossplayKey, false, ComparisonOp.Equal));
                 ExternalAccountType localAccountType = !string.IsNullOrEmpty(BEosAuthManager.LocalUserExternalAccountInfo.AccountId)
                     ? BEosAuthManager.LocalUserExternalAccountInfo.AccountIdType
                     : (Steamworks.SteamClient.IsValid ? ExternalAccountType.Steam : BEosAuthManager.LocalUserExternalAccountInfo.AccountIdType);
                 string localPlatform = ((int)localAccountType).ToString();
-                parameters.Add(BEosLobbyManager.GetLobbySearchParameter("PLATFORM", localPlatform, ComparisonOp.Equal));
+                parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyPlatformKey, localPlatform, ComparisonOp.Equal));
             }
 
-            parameters.Add(BEosLobbyManager.GetLobbySearchParameter("LOBBY_NAME", string.Empty, ComparisonOp.Notequal));
-            parameters.Add(BEosLobbyManager.GetLobbySearchParameter("LOBBY_VISIBILITY", (long)LobbyMode.Public, ComparisonOp.Equal));
-            parameters.Add(BEosLobbyManager.GetLobbySearchParameter("PASSWORD_REQUIRED", false, ComparisonOp.Equal));
+            parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyNameKey, string.Empty, ComparisonOp.Notequal));
+            parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyVisibilityKey, (long)LobbyMode.Public, ComparisonOp.Equal));
+            parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyPasswordRequiredKey, false, ComparisonOp.Equal));
 
             if (sanctionedCodes != null && sanctionedCodes.Count > 0)
             {
                 string sanctionedParam = BuildBoundedSanctionedCodesParam(sanctionedCodes);
                 if (!string.IsNullOrEmpty(sanctionedParam))
                 {
-                    parameters.Add(BEosLobbyManager.GetLobbySearchParameter("JOIN_CODE", sanctionedParam, ComparisonOp.Notanyof));
+                    parameters.Add(BEosLobbyManager.GetLobbySearchParameter(BEosLobbyManager.lobbyJoinCodeKey, sanctionedParam, ComparisonOp.Notanyof));
                 }
             }
 

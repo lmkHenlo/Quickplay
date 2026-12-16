@@ -216,18 +216,25 @@ namespace Quickplay
                 return true;
             }
 
+            if (QuickplayController.IsRunning)
+            {
+                // Pre-scene Quickplay fallback owns disconnect recovery; suppress both vanilla and manual disconnect modals.
+                Plugin.LogDebug($"Suppressing disconnect modal ({reason}) while Quickplay fallback is active.");
+                return false;
+            }
+
             bool autoRequeueEligible = true;
             string skipReason = null;
 
-            if (!Plugin.AutoRequeueAfterMatch.Value)
+            if (Plugin.AutoRequeueAfterMatch == null || !Plugin.AutoRequeueAfterMatch.Value)
             {
                 autoRequeueEligible = false;
-                skipReason = "AutoRequeueAfterMatch is false";
+                skipReason = "Auto-Requeue AfterMatch is false";
             }
             else if (isTimedOut && (Plugin.AutoRequeueOnTimeout == null || !Plugin.AutoRequeueOnTimeout.Value))
             {
                 autoRequeueEligible = false;
-                skipReason = "AutoRequeueOnTimeout is false";
+                skipReason = "Auto-Requeue OnTimeout is false";
             }
             else if (!_isQuickplaySession)
             {
@@ -331,7 +338,7 @@ namespace Quickplay
             if (SingletonBehaviour<MainMenu>.HasInstance)
             {
                 MainMenu mainMenu = SingletonBehaviour<MainMenu>.Instance;
-                bool loadingDone = !LoadingScreen.IsVisible && !LoadingScreen.IsFadingScreenIn && !LoadingScreen.IsFadingScreenOut;
+                bool loadingDone = IsLoadingScreenIdle();
                 bool networkIdle = !NetworkClient.active && !NetworkServer.active;
                 bool eosIdle = BEosLobbyManager.CurrentLobby == null
                     || BEosLobbyManager.CurrentLobby.ProcessStatus == BEosLobby.OngoingProcessStatus.None;
@@ -444,7 +451,7 @@ namespace Quickplay
             {
                 // Wait for the Driving Range loading screen to finish fading out before showing the prompt.
                 double waitStart = Time.realtimeSinceStartupAsDouble;
-                while ((LoadingScreen.IsVisible || LoadingScreen.IsFadingScreenIn || LoadingScreen.IsFadingScreenOut)
+                while (!IsLoadingScreenIdle()
                     && Time.realtimeSinceStartupAsDouble - waitStart < SceneReadyTimeoutSeconds)
                 {
                     ct.ThrowIfCancellationRequested();
@@ -513,54 +520,39 @@ namespace Quickplay
                     )
                 );
 
-                double countdownEnd = Time.realtimeSinceStartupAsDouble + delaySeconds;
-                int lastDisplayedSeconds = delaySeconds;
-
-                while (!decided)
-                {
-                    ct.ThrowIfCancellationRequested();
-
-                    if (!SingletonBehaviour<DrivingRangeManager>.HasInstance)
+                bool completed = await RunCountdownLoopAsync(
+                    delaySeconds,
+                    () => decided,
+                    () =>
                     {
-                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: left Driving Range.");
-                        return;
-                    }
+                        if (!SingletonBehaviour<DrivingRangeManager>.HasInstance)
+                        {
+                            return "left Driving Range";
+                        }
 
-                    if (!NetworkClient.active || NetworkServer.active)
-                    {
-                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: client disconnected or hosting.");
-                        return;
-                    }
+                        if (!NetworkClient.active || NetworkServer.active)
+                        {
+                            return "client disconnected or hosting";
+                        }
 
-                    if (!FullScreenMessage.IsDisplayingAnyMessage)
-                    {
-                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: prompt was dismissed.");
-                        return;
-                    }
+                        if (!FullScreenMessage.IsDisplayingAnyMessage)
+                        {
+                            return "prompt was dismissed";
+                        }
 
-                    if (FullScreenMessage.IsDisplayingError)
-                    {
-                        Plugin.LogDebug("Aborted Driving Range auto-requeue countdown: an error dialog appeared.");
-                        return;
-                    }
+                        if (FullScreenMessage.IsDisplayingError)
+                        {
+                            return "an error dialog appeared";
+                        }
 
-                    double remaining = countdownEnd - Time.realtimeSinceStartupAsDouble;
-                    if (remaining <= 0.0)
-                    {
-                        break;
-                    }
+                        return null;
+                    },
+                    FormatDrivingRangeMessage,
+                    "Driving Range auto-requeue",
+                    ct
+                );
 
-                    int wholeSeconds = Math.Max(1, (int)Math.Ceiling(remaining));
-                    if (wholeSeconds != lastDisplayedSeconds)
-                    {
-                        lastDisplayedSeconds = wholeSeconds;
-                        UpdateFullScreenMessageTextInPlace(FormatDrivingRangeMessage(wholeSeconds));
-                    }
-
-                    await UniTask.Delay(CountdownPollIntervalMs, true, PlayerLoopTiming.Update, ct);
-                }
-
-                if (decided || ct.IsCancellationRequested)
+                if (!completed || decided || ct.IsCancellationRequested)
                 {
                     return;
                 }
@@ -604,7 +596,7 @@ namespace Quickplay
                         return;
                     }
 
-                    bool loadingDone = !LoadingScreen.IsVisible && !LoadingScreen.IsFadingScreenIn && !LoadingScreen.IsFadingScreenOut;
+                    bool loadingDone = IsLoadingScreenIdle();
                     bool networkIdle = !NetworkClient.active && !NetworkServer.active;
                     bool eosIdle = BEosLobbyManager.CurrentLobby == null
                         || BEosLobbyManager.CurrentLobby.ProcessStatus == BEosLobby.OngoingProcessStatus.None;
@@ -633,9 +625,9 @@ namespace Quickplay
                     return;
                 }
 
-                if (!isManualRequeue && !Plugin.AutoRequeueAfterMatch.Value)
+                if (!isManualRequeue && (Plugin.AutoRequeueAfterMatch == null || !Plugin.AutoRequeueAfterMatch.Value))
                 {
-                    Plugin.LogDebug($"Skipping {action} on main menu: AutoRequeueAfterMatch is false.");
+                    Plugin.LogDebug($"Skipping {action} on main menu: Auto-Requeue AfterMatch is false.");
                     return;
                 }
 
@@ -657,7 +649,7 @@ namespace Quickplay
                     return;
                 }
 
-                if (isManualRequeue && FullScreenMessage.IsDisplayingError)
+                if (FullScreenMessage.IsDisplayingError)
                 {
                     Plugin.LogDebug($"Skipping {action} on main menu: an error/kick dialog is displayed.");
                     return;
@@ -737,59 +729,44 @@ namespace Quickplay
                     )
                 );
 
-                double countdownEnd = Time.realtimeSinceStartupAsDouble + delaySeconds;
-                int lastDisplayedSeconds = delaySeconds;
-
-                while (!decided)
-                {
-                    ct.ThrowIfCancellationRequested();
-
-                    if (mainMenu == null)
+                bool completed = await RunCountdownLoopAsync(
+                    delaySeconds,
+                    () => decided,
+                    () =>
                     {
-                        return;
-                    }
+                        if (mainMenu == null)
+                        {
+                            return "main menu destroyed";
+                        }
 
-                    if (!string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu))
-                    {
-                        Plugin.LogDebug($"Aborted {action} countdown: Steam/EOS preset lobby invite is pending.");
-                        return;
-                    }
+                        if (!string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu))
+                        {
+                            return "Steam/EOS preset lobby invite is pending";
+                        }
 
-                    if (QuickplayController.IsRunning || NetworkClient.active || NetworkServer.active)
-                    {
-                        Plugin.LogDebug($"Aborted {action} countdown: Quickplay or a network session became active.");
-                        return;
-                    }
+                        if (QuickplayController.IsRunning || NetworkClient.active || NetworkServer.active)
+                        {
+                            return "Quickplay or a network session became active";
+                        }
 
-                    if (FullScreenMessage.IsDisplayingError)
-                    {
-                        Plugin.LogDebug($"Aborted {action} countdown: an error dialog appeared.");
-                        return;
-                    }
+                        if (FullScreenMessage.IsDisplayingError)
+                        {
+                            return "an error dialog appeared";
+                        }
 
-                    if (!FullScreenMessage.IsDisplayingAnyMessage)
-                    {
-                        Plugin.LogDebug($"Aborted {action} countdown: prompt was dismissed.");
-                        return;
-                    }
+                        if (!FullScreenMessage.IsDisplayingAnyMessage)
+                        {
+                            return "prompt was dismissed";
+                        }
 
-                    double remaining = countdownEnd - Time.realtimeSinceStartupAsDouble;
-                    if (remaining <= 0.0)
-                    {
-                        break;
-                    }
+                        return null;
+                    },
+                    secs => FormatMainMenuDisconnectMessage(action, secs),
+                    action.ToString(),
+                    ct
+                );
 
-                    int wholeSeconds = Math.Max(1, (int)Math.Ceiling(remaining));
-                    if (wholeSeconds != lastDisplayedSeconds)
-                    {
-                        lastDisplayedSeconds = wholeSeconds;
-                        UpdateFullScreenMessageTextInPlace(FormatMainMenuDisconnectMessage(action, wholeSeconds));
-                    }
-
-                    await UniTask.Delay(CountdownPollIntervalMs, true, PlayerLoopTiming.Update, ct);
-                }
-
-                if (decided || ct.IsCancellationRequested || mainMenu == null)
+                if (!completed || decided || ct.IsCancellationRequested || mainMenu == null)
                 {
                     return;
                 }
@@ -828,6 +805,52 @@ namespace Quickplay
             {
                 DisposeCountdownCtsIfCurrent(cts);
             }
+        }
+
+        private static bool IsLoadingScreenIdle()
+        {
+            return !LoadingScreen.IsVisible && !LoadingScreen.IsFadingScreenIn && !LoadingScreen.IsFadingScreenOut;
+        }
+
+        private static async UniTask<bool> RunCountdownLoopAsync(
+            int delaySeconds,
+            Func<bool> isDecided,
+            Func<string> getAbortReason,
+            Func<int, string> formatMessage,
+            string countdownLabel,
+            CancellationToken ct)
+        {
+            double countdownEnd = Time.realtimeSinceStartupAsDouble + delaySeconds;
+            int lastDisplayedSeconds = delaySeconds;
+
+            while (!isDecided())
+            {
+                ct.ThrowIfCancellationRequested();
+
+                string abortReason = getAbortReason();
+                if (abortReason != null)
+                {
+                    Plugin.LogDebug($"Aborted {countdownLabel} countdown: {abortReason}.");
+                    return false;
+                }
+
+                double remaining = countdownEnd - Time.realtimeSinceStartupAsDouble;
+                if (remaining <= 0.0)
+                {
+                    return true;
+                }
+
+                int wholeSeconds = Math.Max(1, (int)Math.Ceiling(remaining));
+                if (wholeSeconds != lastDisplayedSeconds)
+                {
+                    lastDisplayedSeconds = wholeSeconds;
+                    UpdateFullScreenMessageTextInPlace(formatMessage(wholeSeconds));
+                }
+
+                await UniTask.Delay(CountdownPollIntervalMs, true, PlayerLoopTiming.Update, ct);
+            }
+
+            return false;
         }
 
         private static string FormatDrivingRangeMessage(int secondsRemaining)

@@ -5,7 +5,6 @@ using HarmonyLib;
 using Mirror;
 using TMPro;
 using UnityEngine;
-using UnityEngine.Localization.Components;
 using UnityEngine.UI;
 
 namespace Quickplay
@@ -18,29 +17,6 @@ namespace Quickplay
 
         private static readonly MethodInfo UpdateButtonOffsetsMethod =
             AccessTools.Method(typeof(PauseMenu), "UpdateButtonOffsets");
-
-        private static readonly FieldInfo MainMenuButtonLocAdjustmentsField =
-            AccessTools.Field(typeof(MainMenuButton), "locAdjustments");
-
-        private static readonly FieldInfo MainMenuButtonDefaultWidthField =
-            AccessTools.Field(typeof(MainMenuButton), "defaultWidth");
-
-        private static readonly FieldInfo MainMenuButtonDefaultFontSizeField =
-            AccessTools.Field(typeof(MainMenuButton), "defaultFontSize");
-
-        private static readonly FieldInfo MainMenuButtonLabelField =
-            AccessTools.Field(typeof(MainMenuButton), "label");
-
-        private static readonly FieldInfo MainMenuButtonRectTransformField =
-            AccessTools.Field(typeof(MainMenuButton), "rectTransform");
-
-        private static readonly MethodInfo MainMenuButtonOnLocaleChangedMethod =
-            AccessTools.Method(typeof(MainMenuButton), "OnLocaleChanged");
-
-        private static readonly FieldInfo LocAdjustmentFontSizeField =
-            MainMenuButtonLocAdjustmentsField?.FieldType.GetElementType() != null
-                ? AccessTools.Field(MainMenuButtonLocAdjustmentsField.FieldType.GetElementType(), "fontSize")
-                : null;
 
         private static readonly Vector3[] WorldCornersBuffer = new Vector3[4];
 
@@ -83,12 +59,28 @@ namespace Quickplay
 
         internal static void Cleanup()
         {
+            if (_snapshot != null && _snapshot.Menu != null)
+            {
+                try
+                {
+                    RestoreOriginalLayout(_snapshot.Menu);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
             if (_buttonObject != null)
             {
                 UnityEngine.Object.Destroy(_buttonObject);
-                _buttonObject = null;
             }
 
+            ClearSceneReferences();
+        }
+
+        internal static void ClearSceneReferences()
+        {
+            _buttonObject = null;
             _buttonLabel = null;
             _hasOrigLabelMargin = false;
             _snapshot = null;
@@ -258,48 +250,21 @@ namespace Quickplay
 
         private static GameObject CreateClonedButton(GameObject template, Transform container, int insertIndex)
         {
-            // Clone under an inactive staging parent so LocalizeStringEvent and MainMenuButton.Awake do not run
-            // before we strip vanilla localization and Exit-to-Main-Menu locAdjustments.
-            GameObject stagingParent = new GameObject("__QuickplayPauseCloneStage");
-            stagingParent.SetActive(false);
-
-            try
-            {
-                GameObject clone = UnityEngine.Object.Instantiate(template, stagingParent.transform, false);
-                clone.name = ButtonObjectName;
-
-                LocalizeStringEvent[] locEvents = clone.GetComponentsInChildren<LocalizeStringEvent>(true);
-                for (int i = 0; i < locEvents.Length; i++)
+            return MenuButtonHelper.CloneButtonStaged(
+                template,
+                ButtonObjectName,
+                "__QuickplayPauseCloneStage",
+                container,
+                insertIndex,
+                activateClone: false,
+                configureClone: (_, button) =>
                 {
-                    UnityEngine.Object.DestroyImmediate(locEvents[i]);
-                }
-
-                MainMenuButton mmButton = clone.GetComponent<MainMenuButton>();
-                if (mmButton != null && MainMenuButtonLocAdjustmentsField != null)
-                {
-                    Type elemType = MainMenuButtonLocAdjustmentsField.FieldType.GetElementType();
-                    if (elemType != null)
+                    if (button != null)
                     {
-                        MainMenuButtonLocAdjustmentsField.SetValue(mmButton, Array.CreateInstance(elemType, 0));
+                        button.onClick.AddListener(QuickplayAutoRequeue.TriggerImmediateRequeueFromPauseMenu);
                     }
                 }
-
-                Button button = clone.GetComponent<Button>();
-                if (button != null)
-                {
-                    button.onClick = new Button.ButtonClickedEvent();
-                    button.onClick.AddListener(QuickplayAutoRequeue.TriggerImmediateRequeueFromPauseMenu);
-                }
-
-                clone.SetActive(false);
-                clone.transform.SetParent(container, false);
-                clone.transform.SetSiblingIndex(insertIndex);
-                return clone;
-            }
-            finally
-            {
-                UnityEngine.Object.Destroy(stagingParent);
-            }
+            );
         }
 
         private static LayoutSnapshot CaptureLayoutSnapshot(PauseMenu pauseMenu, Transform container)
@@ -356,7 +321,7 @@ namespace Quickplay
                 RectTransform rect = btn.GetComponent<RectTransform>();
                 LayoutElement le = btn.GetComponent<LayoutElement>();
                 MainMenuButton mmBtn = btn.GetComponent<MainMenuButton>();
-                TMP_Text label = GetButtonLabel(btn, mmBtn);
+                TMP_Text label = MenuButtonHelper.GetLabel(btn, mmBtn);
 
                 float origHeight = rect != null ? rect.sizeDelta.y : 0f;
                 if (origHeight <= 0f && rect != null)
@@ -367,7 +332,7 @@ namespace Quickplay
                 float origPrefHeight = le != null ? le.preferredHeight : -1f;
                 float origMinHeight = le != null ? le.minHeight : -1f;
                 float origFontSize = GetOriginalFontSize(mmBtn, label);
-                float[] origLocFontSizes = CaptureLocAdjustmentFontSizes(mmBtn);
+                float[] origLocFontSizes = MenuButtonHelper.CaptureLocAdjustmentFontSizes(mmBtn);
 
                 if (snapshot.ReferenceButtonHeight <= 0f)
                 {
@@ -398,7 +363,7 @@ namespace Quickplay
 
         private static void SyncMainMenuButtonDefaultWidths(LayoutSnapshot snapshot)
         {
-            if (snapshot == null || MainMenuButtonDefaultWidthField == null)
+            if (snapshot == null)
             {
                 return;
             }
@@ -411,7 +376,7 @@ namespace Quickplay
                     float width = m.Rect.sizeDelta.x;
                     if (width > 0f)
                     {
-                        MainMenuButtonDefaultWidthField.SetValue(m.MmButton, width);
+                        MenuButtonHelper.SetDefaultWidth(m.MmButton, width);
                     }
                 }
             }
@@ -547,28 +512,12 @@ namespace Quickplay
             }
         }
 
-        private static TMP_Text GetButtonLabel(Button button, MainMenuButton mmButton)
-        {
-            if (mmButton != null && MainMenuButtonLabelField != null)
-            {
-                TMP_Text label = MainMenuButtonLabelField.GetValue(mmButton) as TMP_Text;
-                if (label != null)
-                {
-                    return label;
-                }
-            }
-
-            return button != null ? button.GetComponentInChildren<TMP_Text>(true) : null;
-        }
-
         private static float GetOriginalFontSize(MainMenuButton mmButton, TMP_Text label)
         {
-            if (mmButton != null && MainMenuButtonRectTransformField != null && MainMenuButtonDefaultFontSizeField != null)
+            if (MenuButtonHelper.HasAwakened(mmButton))
             {
-                bool hasAwakened = MainMenuButtonRectTransformField.GetValue(mmButton) != null;
-                if (hasAwakened
-                    && MainMenuButtonDefaultFontSizeField.GetValue(mmButton) is float cached
-                    && cached > 0f)
+                float cached = MenuButtonHelper.GetDefaultFontSize(mmButton);
+                if (cached > 0f)
                 {
                     return cached;
                 }
@@ -577,61 +526,10 @@ namespace Quickplay
             return label != null ? label.fontSize : 0f;
         }
 
-        private static float[] CaptureLocAdjustmentFontSizes(MainMenuButton mmButton)
-        {
-            if (mmButton == null || MainMenuButtonLocAdjustmentsField == null || LocAdjustmentFontSizeField == null)
-            {
-                return null;
-            }
-
-            Array adjustments = MainMenuButtonLocAdjustmentsField.GetValue(mmButton) as Array;
-            if (adjustments == null || adjustments.Length == 0)
-            {
-                return null;
-            }
-
-            float[] sizes = new float[adjustments.Length];
-            for (int i = 0; i < adjustments.Length; i++)
-            {
-                object item = adjustments.GetValue(i);
-                if (item != null && LocAdjustmentFontSizeField.GetValue(item) is float sz)
-                {
-                    sizes[i] = sz;
-                }
-            }
-
-            return sizes;
-        }
-
         private static void ApplyFontSize(ButtonOriginalMetrics m, float fontSize, float locRatio)
         {
-            if (m.MmButton != null && m.OriginalLocFontSizes != null
-                && MainMenuButtonLocAdjustmentsField != null && LocAdjustmentFontSizeField != null)
-            {
-                Array adjustments = MainMenuButtonLocAdjustmentsField.GetValue(m.MmButton) as Array;
-                if (adjustments != null)
-                {
-                    int len = Math.Min(adjustments.Length, m.OriginalLocFontSizes.Length);
-                    for (int i = 0; i < len; i++)
-                    {
-                        float origLocSize = m.OriginalLocFontSizes[i];
-                        if (origLocSize > 0f)
-                        {
-                            object item = adjustments.GetValue(i);
-                            if (item != null)
-                            {
-                                LocAdjustmentFontSizeField.SetValue(item, origLocSize * locRatio);
-                                adjustments.SetValue(item, i);
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (m.MmButton != null && MainMenuButtonDefaultFontSizeField != null)
-            {
-                MainMenuButtonDefaultFontSizeField.SetValue(m.MmButton, fontSize);
-            }
+            MenuButtonHelper.ApplyScaledLocAdjustmentFontSizes(m.MmButton, m.OriginalLocFontSizes, locRatio);
+            MenuButtonHelper.SetDefaultFontSize(m.MmButton, fontSize);
 
             if (m.Label != null)
             {
@@ -639,41 +537,20 @@ namespace Quickplay
                 {
                     ConfigureSingleLineAutoSize(m.Label, fontSize);
                 }
+                else if (MenuButtonHelper.HasAwakened(m.MmButton))
+                {
+                    MenuButtonHelper.InvokeOnLocaleChanged(m.MmButton);
+                }
                 else
                 {
-                    bool hasAwakened = m.MmButton != null
-                        && MainMenuButtonRectTransformField != null
-                        && MainMenuButtonRectTransformField.GetValue(m.MmButton) != null;
-
-                    if (hasAwakened && MainMenuButtonOnLocaleChangedMethod != null)
-                    {
-                        MainMenuButtonOnLocaleChangedMethod.Invoke(m.MmButton, null);
-                    }
-                    else
-                    {
-                        m.Label.fontSize = fontSize;
-                    }
+                    m.Label.fontSize = fontSize;
                 }
             }
         }
 
         private static void ConfigureSingleLineAutoSize(TMP_Text label, float maxFontSize)
         {
-            if (label == null)
-            {
-                return;
-            }
-
-            label.textWrappingMode = TextWrappingModes.NoWrap;
-            label.overflowMode = TextOverflowModes.Ellipsis;
-            label.enableAutoSizing = true;
-
-            if (maxFontSize > 0f)
-            {
-                label.fontSizeMax = maxFontSize;
-                label.fontSizeMin = Mathf.Max(12f, maxFontSize * 0.55f);
-                label.fontSize = maxFontSize;
-            }
+            MenuButtonHelper.ConfigureSingleLineAutoSize(label, maxFontSize, 0.55f, 12f);
         }
 
         private static void CaptureOriginalLabelMargin()

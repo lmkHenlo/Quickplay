@@ -4,6 +4,25 @@ All notable changes to Quickplay are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0] - 2026-12-16
+
+### Added
+- Cancelable `"Waiting for previous connection to finish..."` status modal (localized across all 19 languages) when Quickplay is clicked while an EOS lobby process is still settling or right after canceling a slow join, plus automatic stale `BeingJoined` recovery when EOS hangs past 25 s.
+- Deferred Pass-2 global fallback when a Pass-1-only regional search exhausts its local candidates and `[3. Filters] LocalRegionOnly` is `false`.
+- Automatic one-time migration of existing `0.1.0`/`0.1.1` config files into the new numbered section layout (including inverting `AllowProGolf` into `ExcludeProGolf` and cleaning up legacy sections).
+
+### Changed
+- **BREAKING CHANGE (config layout):** Reorganized `com.lmkhenlo.quickplay.cfg` into numbered sections (`[1. General]`, `[2. Preferences]`, `[3. Filters]`, `[4. Auto-Requeue]`, `[5. Advanced]`), shortened `[4. Auto-Requeue]` keys to `AfterMatch`, `OnTimeout`, and `DelaySeconds`, replaced `AllowProGolf` with `ExcludeProGolf` (default `false`) for consistent opt-in filter polarity, and rewrote all setting descriptions in plain player-facing language. Existing configs migrate automatically on first launch.
+- Updated target compatibility and build verification for Super Battle Golf `1.5.0-850`, adopting `1.5.0`'s lobby-validity checks before Mirror handoff so mid-handshake lobby closures fall back cleanly to the next candidate.
+
+### Fixed
+- Fixed permanent Quickplay button lockout when an EOS `JoinLobby` WebSocket stalls past timeout and leaves `CurrentLobby.ProcessStatus` stuck in `BeingJoined`.
+- Fixed a race where a late-completing abandoned `JoinLobby` callback after stale recovery could overwrite `BEosLobbyManager.CurrentLobby` while joining or playing in a newer lobby.
+- Fixed the manual disconnect requeue modal flashing during Quickplay's pre-scene Mirror fallback loop when a candidate lobby closes or times out before the game scene loads.
+- Fixed pending Main Menu auto-requeue actions overwriting active error dialogs (`FullScreenMessage.IsDisplayingError`).
+- Fixed an unprotected `InputManager.DisableMode(InputMode.ForceDisabled)` call in `QuickplayController` teardown that could throw during game shutdown.
+- Fixed duplicate `"Searching for a lobby..."` modal open SFX/animation when Pass 2 started without a latency-measurement step, avoided rewriting `.cfg` on routine startups, and cleared retained menu UI object references across scene transitions.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added
@@ -23,5 +42,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Configurable matchmaking filters, 3-way mode preference (`FreeForAll`, `Teams`, `Any`), recently-left lobby deprioritization, and optional post-match auto-requeue.
 - Full 19-language localization matching all locales supported by Super Battle Golf.
 
+[0.2.0]: https://github.com/lmkHenlo/Quickplay/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/lmkHenlo/Quickplay/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/lmkHenlo/Quickplay/releases/tag/v0.1.0
