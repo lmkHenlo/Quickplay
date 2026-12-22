@@ -44,6 +44,8 @@ namespace Quickplay
         private const float MirrorConnectTimeoutSeconds = 15.0f;
         private const float PreFadeCancelGraceSeconds = 0.5f;
         private const double FailedLobbyCacheDurationSeconds = 30.0;
+        private const int KeepSearchingIntervalSeconds = 12;
+        private const int KeepSearchingPollIntervalMs = 100;
 
         private static readonly Regex RichTextTagRegex = new Regex("<[^>]+>", RegexOptions.Compiled);
 
@@ -64,6 +66,7 @@ namespace Quickplay
         private static bool _mirrorHooksAttached;
         private static Transport _hookedTransport;
         private static MainMenu _pendingRestartMainMenu;
+        private static bool _pendingRestartKeepSearching;
         private static string _lastProgressMessage;
 
         internal static bool IsRunning => _isRunning;
@@ -71,6 +74,7 @@ namespace Quickplay
         internal static void Cleanup()
         {
             _pendingRestartMainMenu = null;
+            _pendingRestartKeepSearching = false;
             _lastProgressMessage = null;
             CancelActiveSession("Plugin unloaded");
             QuickplayEosSession.Cleanup();
@@ -103,7 +107,7 @@ namespace Quickplay
             Plugin.LogDebug($"Recorded recently left lobby {lobbyId} (deprioritized for {cooldownSeconds}s).");
         }
 
-        internal static void StartQuickplay(MainMenu mainMenu)
+        internal static void StartQuickplay(MainMenu mainMenu, bool keepSearching = false)
         {
             if (mainMenu == null || (Plugin.Enabled != null && !Plugin.Enabled.Value))
             {
@@ -115,6 +119,7 @@ namespace Quickplay
                 if (_activeCts != null && _activeCts.IsCancellationRequested)
                 {
                     _pendingRestartMainMenu = mainMenu;
+                    _pendingRestartKeepSearching = keepSearching;
                     ShowProgressMessage(QuickplayLocalization.Get(QuickplayTextKey.WaitingForPreviousConnection), CancellationToken.None);
                     Plugin.LogDebug("Quickplay clicked during cancellation teardown; queued immediate restart.");
                     return;
@@ -144,7 +149,7 @@ namespace Quickplay
                 return;
             }
 
-            RunQuickplayAsync(mainMenu).Forget();
+            RunQuickplayAsync(mainMenu, keepSearching).Forget();
         }
 
         internal static void CancelActiveSession(string reason)
@@ -160,6 +165,7 @@ namespace Quickplay
             }
 
             _pendingRestartMainMenu = null;
+            _pendingRestartKeepSearching = false;
             _lastProgressMessage = null;
 
             if (_activeCts != null)
@@ -199,10 +205,11 @@ namespace Quickplay
             );
         }
 
-        private static async UniTaskVoid RunQuickplayAsync(MainMenu mainMenu)
+        private static async UniTaskVoid RunQuickplayAsync(MainMenu mainMenu, bool keepSearching)
         {
             _isRunning = true;
             _pendingRestartMainMenu = null;
+            _pendingRestartKeepSearching = false;
             _lastProgressMessage = null;
             _activeCts = new CancellationTokenSource();
             CancellationToken ct = _activeCts.Token;
@@ -211,139 +218,181 @@ namespace Quickplay
 
             try
             {
-                PruneExpiredCache(RecentlyFailedLobbies);
-                PruneExpiredCache(RecentlyLeftLobbies);
-
                 Action<string> updateStatus = status => ShowProgressMessage(status, ct);
+                int searchCycle = 0;
 
-                if (BEosLobbyManager.CurrentLobby.ProcessStatus != BEosLobby.OngoingProcessStatus.None)
+                while (true)
                 {
-                    bool eosReady = await QuickplayEosSession.WaitForOngoingProcessBeforeStartAsync(updateStatus, ct);
-                    if (ct.IsCancellationRequested || mainMenu == null)
+                    ct.ThrowIfCancellationRequested();
+                    searchCycle++;
+
+                    PruneExpiredCache(RecentlyFailedLobbies);
+                    PruneExpiredCache(RecentlyLeftLobbies);
+                    QuickplayHostReputation.PruneExpired();
+
+                    if (BEosLobbyManager.CurrentLobby.ProcessStatus != BEosLobby.OngoingProcessStatus.None)
                     {
-                        return;
+                        bool eosReady = await QuickplayEosSession.WaitForOngoingProcessBeforeStartAsync(updateStatus, ct);
+                        if (ct.IsCancellationRequested || mainMenu == null)
+                        {
+                            return;
+                        }
+
+                        if (!eosReady)
+                        {
+                            ShowNoLobbiesFoundModal(mainMenu, QuickplayLocalization.Get(QuickplayTextKey.CouldNotJoin));
+                            return;
+                        }
                     }
 
-                    if (!eosReady)
-                    {
-                        ShowNoLobbiesFoundModal(mainMenu, QuickplayLocalization.Get(QuickplayTextKey.CouldNotJoin));
-                        return;
-                    }
-                }
-
-                ShowProgressMessage(QuickplayLocalization.Get(QuickplayTextKey.Searching), ct);
-
-                HashSet<string> failedIds = new HashSet<string>(RecentlyFailedLobbies.Keys, StringComparer.Ordinal);
-                HashSet<string> recentlyLeftIds = RecentlyLeftLobbies.Count > 0 && Plugin.RecentlyLeftCooldownSeconds.Value > 0
-                    ? new HashSet<string>(RecentlyLeftLobbies.Keys, StringComparer.Ordinal)
-                    : null;
-
-                QuickplaySearchResult searchResult = await QuickplayLobbySearcher.SearchAndRankAsync(
-                    failedIds,
-                    recentlyLeftIds,
-                    updateStatus,
-                    ct,
-                    allowInMemoryFailureCacheRetry: true
-                );
-
-                if (searchResult.UsedFailureCacheFallback)
-                {
-                    RecentlyFailedLobbies.Clear();
-                }
-
-                if (ct.IsCancellationRequested || mainMenu == null)
-                {
-                    return;
-                }
-
-                if (searchResult.Candidates.Count == 0)
-                {
-                    string noLobbiesMsg = searchResult.FilteredOutByConfigCount > 0
-                        ? QuickplayLocalization.Format(QuickplayTextKey.NoLobbiesMatchedFilters, searchResult.FilteredOutByConfigCount)
-                        : QuickplayLocalization.Get(QuickplayTextKey.NoLobbiesFound);
-                    ShowNoLobbiesFoundModal(mainMenu, noLobbiesMsg);
-                    return;
-                }
-
-                int maxAttempts = Mathf.Clamp(Plugin.MaxFallbackAttempts.Value, 1, 5);
-                ProductUserId localUserId = EOSManager.Instance != null
-                    ? EOSManager.Instance.GetProductUserId()
-                    : null;
-
-                CandidateBatchOutcome firstOutcome = await TryJoinCandidateBatchAsync(
-                    mainMenu,
-                    searchResult.Candidates,
-                    attemptsSoFar: 0,
-                    maxTotalAttempts: maxAttempts,
-                    localUserId,
-                    ct
-                );
-
-                if (firstOutcome.HandedOffToMirror)
-                {
-                    handedOffToMirror = true;
-                    return;
-                }
-
-                if (firstOutcome.CanceledOrAborted || firstOutcome.PreservedErrorModal)
-                {
-                    return;
-                }
-
-                // If Pass 1 skipped Pass 2 on a small local candidate pool and all local attempts failed,
-                // run a deferred Pass-2 global search with the remaining fallback budget (when !LocalRegionOnly).
-                bool canRunDeferredPass2 = searchResult.UsedPass1Only
-                    && !(Plugin.LocalRegionOnly != null && Plugin.LocalRegionOnly.Value)
-                    && firstOutcome.AttemptsUsed < maxAttempts
-                    && !ct.IsCancellationRequested
-                    && mainMenu != null
-                    && BEosLobbyManager.CurrentLobby.ProcessStatus == BEosLobby.OngoingProcessStatus.None;
-
-                if (canRunDeferredPass2)
-                {
-                    Plugin.LogDebug($"Pass-1 regional candidates exhausted ({firstOutcome.AttemptsUsed}/{maxAttempts} attempts); running deferred Pass-2 global fallback.");
                     ShowProgressMessage(QuickplayLocalization.Get(QuickplayTextKey.Searching), ct);
 
-                    HashSet<string> updatedFailedIds = new HashSet<string>(RecentlyFailedLobbies.Keys, StringComparer.Ordinal);
-                    QuickplaySearchResult pass2Result = await QuickplayLobbySearcher.SearchAndRankAsync(
-                        updatedFailedIds,
+                    HashSet<string> failedIds = new HashSet<string>(RecentlyFailedLobbies.Keys, StringComparer.Ordinal);
+                    HashSet<string> recentlyLeftIds = RecentlyLeftLobbies.Count > 0 && Plugin.RecentlyLeftCooldownSeconds.Value > 0
+                        ? new HashSet<string>(RecentlyLeftLobbies.Keys, StringComparer.Ordinal)
+                        : null;
+
+                    QuickplaySearchResult searchResult = await QuickplayLobbySearcher.SearchAndRankAsync(
+                        failedIds,
                         recentlyLeftIds,
                         updateStatus,
                         ct,
-                        allowInMemoryFailureCacheRetry: false,
-                        skipPass1Regional: true
+                        allowInMemoryFailureCacheRetry: !keepSearching
                     );
+
+                    if (searchResult.UsedFailureCacheFallback)
+                    {
+                        RecentlyFailedLobbies.Clear();
+                    }
 
                     if (ct.IsCancellationRequested || mainMenu == null)
                     {
                         return;
                     }
 
-                    if (pass2Result.Candidates.Count > 0)
+                    bool joinAttemptsFailed = false;
+                    if (searchResult.Candidates.Count > 0)
                     {
-                        CandidateBatchOutcome secondOutcome = await TryJoinCandidateBatchAsync(
+                        int maxAttempts = Mathf.Clamp(Plugin.MaxFallbackAttempts.Value, 1, 5);
+                        ProductUserId localUserId = EOSManager.Instance != null
+                            ? EOSManager.Instance.GetProductUserId()
+                            : null;
+
+                        CandidateBatchOutcome firstOutcome = await TryJoinCandidateBatchAsync(
                             mainMenu,
-                            pass2Result.Candidates,
-                            attemptsSoFar: firstOutcome.AttemptsUsed,
+                            searchResult.Candidates,
+                            attemptsSoFar: 0,
                             maxTotalAttempts: maxAttempts,
                             localUserId,
                             ct
                         );
 
-                        if (secondOutcome.HandedOffToMirror)
+                        if (firstOutcome.HandedOffToMirror)
                         {
                             handedOffToMirror = true;
                             return;
                         }
 
-                        if (secondOutcome.CanceledOrAborted || secondOutcome.PreservedErrorModal)
+                        if (firstOutcome.CanceledOrAborted || firstOutcome.PreservedErrorModal)
                         {
                             return;
                         }
+
+                        // If Pass 1 skipped Pass 2 on a small local candidate pool and all local attempts failed,
+                        // run a deferred Pass-2 global search with the remaining fallback budget (when !LocalRegionOnly).
+                        bool canRunDeferredPass2 = searchResult.UsedPass1Only
+                            && !(Plugin.LocalRegionOnly != null && Plugin.LocalRegionOnly.Value)
+                            && firstOutcome.AttemptsUsed < maxAttempts
+                            && !ct.IsCancellationRequested
+                            && mainMenu != null
+                            && BEosLobbyManager.CurrentLobby.ProcessStatus == BEosLobby.OngoingProcessStatus.None;
+
+                        if (canRunDeferredPass2)
+                        {
+                            Plugin.LogDebug($"Pass-1 regional candidates exhausted ({firstOutcome.AttemptsUsed}/{maxAttempts} attempts); running deferred Pass-2 global fallback.");
+                            ShowProgressMessage(QuickplayLocalization.Get(QuickplayTextKey.Searching), ct);
+
+                            HashSet<string> updatedFailedIds = new HashSet<string>(RecentlyFailedLobbies.Keys, StringComparer.Ordinal);
+                            QuickplaySearchResult pass2Result = await QuickplayLobbySearcher.SearchAndRankAsync(
+                                updatedFailedIds,
+                                recentlyLeftIds,
+                                updateStatus,
+                                ct,
+                                allowInMemoryFailureCacheRetry: false,
+                                skipPass1Regional: true
+                            );
+
+                            if (ct.IsCancellationRequested || mainMenu == null)
+                            {
+                                return;
+                            }
+
+                            if (pass2Result.Candidates.Count > 0)
+                            {
+                                CandidateBatchOutcome secondOutcome = await TryJoinCandidateBatchAsync(
+                                    mainMenu,
+                                    pass2Result.Candidates,
+                                    attemptsSoFar: firstOutcome.AttemptsUsed,
+                                    maxTotalAttempts: maxAttempts,
+                                    localUserId,
+                                    ct
+                                );
+
+                                if (secondOutcome.HandedOffToMirror)
+                                {
+                                    handedOffToMirror = true;
+                                    return;
+                                }
+
+                                if (secondOutcome.CanceledOrAborted || secondOutcome.PreservedErrorModal)
+                                {
+                                    return;
+                                }
+                            }
+                        }
+
+                        joinAttemptsFailed = true;
+                    }
+
+                    if (!keepSearching)
+                    {
+                        if (searchResult.Candidates.Count == 0)
+                        {
+                            string noLobbiesMsg = searchResult.FilteredOutByConfigCount > 0
+                                ? QuickplayLocalization.Format(QuickplayTextKey.NoLobbiesMatchedFilters, searchResult.FilteredOutByConfigCount)
+                                : QuickplayLocalization.Get(QuickplayTextKey.NoLobbiesFound);
+                            ShowNoLobbiesFoundModal(mainMenu, noLobbiesMsg);
+                        }
+                        else
+                        {
+                            ShowNoLobbiesFoundModal(mainMenu, QuickplayLocalization.Get(QuickplayTextKey.CouldNotJoin));
+                        }
+
+                        return;
+                    }
+
+                    Func<int, string> formatWait;
+                    if (joinAttemptsFailed || searchResult.ExcludedByFailureCacheCount > 0)
+                    {
+                        formatWait = secs => QuickplayLocalization.Format(QuickplayTextKey.KeepSearchingJoinFailedCountdown, secs);
+                    }
+                    else if (searchResult.FilteredOutByConfigCount > 0)
+                    {
+                        int filteredCount = searchResult.FilteredOutByConfigCount;
+                        formatWait = secs => QuickplayLocalization.Format(QuickplayTextKey.KeepSearchingFilteredCountdown, secs, filteredCount);
+                    }
+                    else
+                    {
+                        formatWait = secs => QuickplayLocalization.Format(QuickplayTextKey.KeepSearchingNoLobbiesCountdown, secs);
+                    }
+
+                    Plugin.LogDebug($"Keep Searching cycle #{searchCycle} found no joinable lobby; waiting {KeepSearchingIntervalSeconds}s before retrying.");
+                    bool shouldContinue = await WaitForNextKeepSearchingCycleAsync(mainMenu, KeepSearchingIntervalSeconds, formatWait, ct);
+                    if (!shouldContinue)
+                    {
+                        return;
                     }
                 }
-
-                ShowNoLobbiesFoundModal(mainMenu, QuickplayLocalization.Get(QuickplayTextKey.CouldNotJoin));
             }
             catch (OperationCanceledException)
             {
@@ -380,16 +429,105 @@ namespace Quickplay
                 _isRunning = false;
 
                 MainMenu restartMenu = _pendingRestartMainMenu;
+                bool restartKeepSearching = _pendingRestartKeepSearching;
                 _pendingRestartMainMenu = null;
+                _pendingRestartKeepSearching = false;
                 if (restartMenu != null && !handedOffToMirror && Plugin.Enabled != null && Plugin.Enabled.Value)
                 {
-                    StartQuickplay(restartMenu);
+                    StartQuickplay(restartMenu, restartKeepSearching);
                 }
                 else
                 {
                     _lastProgressMessage = null;
                 }
             }
+        }
+
+        private static async UniTask<bool> WaitForNextKeepSearchingCycleAsync(
+            MainMenu mainMenu,
+            int waitSeconds,
+            Func<int, string> formatMessage,
+            CancellationToken ct)
+        {
+            ShowProgressMessage(formatMessage(waitSeconds), ct);
+
+            double waitEnd = Time.realtimeSinceStartupAsDouble + waitSeconds;
+            int lastDisplayedSeconds = waitSeconds;
+
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                string abortReason = GetKeepSearchingAbortReason(mainMenu);
+                if (abortReason != null)
+                {
+                    Plugin.LogDebug($"Stopping Keep Searching queue: {abortReason}.");
+                    if (!FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
+                    {
+                        _lastProgressMessage = null;
+                        FullScreenMessage.Hide();
+                    }
+
+                    return false;
+                }
+
+                double remaining = waitEnd - Time.realtimeSinceStartupAsDouble;
+                if (remaining <= 0.0)
+                {
+                    return true;
+                }
+
+                int wholeSeconds = Math.Max(1, (int)Math.Ceiling(remaining));
+                if (wholeSeconds != lastDisplayedSeconds)
+                {
+                    lastDisplayedSeconds = wholeSeconds;
+                    string updated = formatMessage(wholeSeconds);
+                    _lastProgressMessage = updated;
+                    QuickplayAutoRequeue.UpdateFullScreenMessageTextInPlace(updated);
+                }
+
+                await UniTask.Delay(KeepSearchingPollIntervalMs, true, PlayerLoopTiming.Update, ct);
+            }
+        }
+
+        private static string GetKeepSearchingAbortReason(MainMenu mainMenu)
+        {
+            if (mainMenu == null)
+            {
+                return "main menu destroyed";
+            }
+
+            if (Plugin.Enabled == null || !Plugin.Enabled.Value)
+            {
+                return "Quickplay disabled in config";
+            }
+
+            if (BNetworkManager.IsOfflineOrLoggedOut)
+            {
+                return "offline or logged out";
+            }
+
+            if (!string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu))
+            {
+                return "Steam/EOS preset lobby invite is pending";
+            }
+
+            if (NetworkClient.active || NetworkServer.active)
+            {
+                return "a network session became active";
+            }
+
+            if (FullScreenMessage.IsDisplayingError)
+            {
+                return "an error dialog appeared";
+            }
+
+            if (!FullScreenMessage.IsDisplayingAnyMessage)
+            {
+                return "progress modal was dismissed";
+            }
+
+            return null;
         }
 
         private static async UniTask<CandidateBatchOutcome> TryJoinCandidateBatchAsync(
@@ -631,14 +769,25 @@ namespace Quickplay
             FullScreenMessage.Show(
                 new FullScreenMessage.MessageOptions(message, QuickplayLocalization.Get(QuickplayTextKey.Quickplay), false),
                 new FullScreenMessage.ButtonEntry(
+                    QuickplayLocalization.Get(QuickplayTextKey.KeepSearching),
+                    () =>
+                    {
+                        FullScreenMessage.Hide();
+                        StartQuickplay(mainMenu, keepSearching: true);
+                    },
+                    false,
+                    true,
+                    false
+                ),
+                new FullScreenMessage.ButtonEntry(
                     Localization.UI.MISC_Retry,
                     () =>
                     {
                         FullScreenMessage.Hide();
-                        StartQuickplay(mainMenu);
+                        StartQuickplay(mainMenu, keepSearching: false);
                     },
                     false,
-                    true,
+                    false,
                     false
                 ),
                 new FullScreenMessage.ButtonEntry(
@@ -649,21 +798,6 @@ namespace Quickplay
                         if (mainMenu != null)
                         {
                             mainMenu.OpenLobbyBrowser();
-                        }
-                    },
-                    false,
-                    false,
-                    false
-                ),
-                new FullScreenMessage.ButtonEntry(
-                    QuickplayLocalization.Get(QuickplayTextKey.HostGame),
-                    () =>
-                    {
-                        FullScreenMessage.Hide();
-                        LobbyInitializationMenu initMenu = MainMenuQuickplayUI.GetLobbyInitializationMenu(mainMenu);
-                        if (initMenu != null)
-                        {
-                            initMenu.OpenMenu();
                         }
                     },
                     false,
@@ -729,9 +863,10 @@ namespace Quickplay
                 candidate.MaxPlayers
             ));
 
-            if (candidate.EstimatedPingMs >= 0)
+            string formattedPing = FormatEstimatedPing(candidate.EstimatedPingMs, candidate.PingSource);
+            if (!string.IsNullOrEmpty(formattedPing))
             {
-                metaParts.Add($"{candidate.EstimatedPingMs} ms");
+                metaParts.Add(formattedPing);
             }
 
             string rulesTag = candidate.IsProGolf
@@ -757,6 +892,18 @@ namespace Quickplay
             const string separator = "  <color=#B0A594>|</color>  ";
             string detailsLine = string.Join(separator, metaParts);
             return $"{headline}\n<size=82%><color=#5C5549>{detailsLine}</color></size>";
+        }
+
+        internal static string FormatEstimatedPing(int pingMs, string pingSource)
+        {
+            if (pingMs < 0)
+            {
+                return null;
+            }
+
+            return string.Equals(pingSource, "SDR", StringComparison.Ordinal)
+                ? $"{pingMs} ms"
+                : $"~{pingMs} ms";
         }
 
         private static string SanitizeLobbyNameForDisplay(string rawName)
@@ -925,6 +1072,7 @@ namespace Quickplay
                     if (Time.realtimeSinceStartupAsDouble - startTime >= MirrorConnectTimeoutSeconds)
                     {
                         Plugin.Log.LogWarning($"Mirror connect to host {hostId} timed out after {MirrorConnectTimeoutSeconds:F1}s.");
+                        QuickplayHostReputation.RecordHostTimeout(hostId);
                         if (NetworkClient.active && BNetworkManager.singleton != null)
                         {
                             BNetworkManager.singleton.StopClient();

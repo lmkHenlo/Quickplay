@@ -3,8 +3,10 @@ using System.Collections;
 using System.Reflection;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using Epic.OnlineServices;
 using HarmonyLib;
 using Mirror;
+using PlayEveryWare.EpicOnlineServices;
 using TMPro;
 using UnityEngine;
 
@@ -16,6 +18,7 @@ namespace Quickplay
         {
             None,
             ImmediateRequeue,
+            LowPopulationImmediateRequeue,
             PauseMenuRequeue,
             ManualDisconnectRequeue,
             LobbyClosedCountdown,
@@ -24,6 +27,9 @@ namespace Quickplay
 
         private const float SceneReadyTimeoutSeconds = 8.0f;
         private const int CountdownPollIntervalMs = 100;
+        private const float LowPopPollIntervalSeconds = 2.0f;
+        private const int LowPopWakePollSliceMs = 200;
+        private const float LowPopDebounceSeconds = 3.0f;
 
         private static readonly FieldInfo FullScreenMessageTextField =
             AccessTools.Field(typeof(FullScreenMessage), "message");
@@ -40,11 +46,17 @@ namespace Quickplay
         private static bool _pendingDrivingRangeCountdown;
         private static PendingMainMenuAction _pendingMainMenuAction = PendingMainMenuAction.None;
         private static CancellationTokenSource _countdownCts;
+        private static CancellationTokenSource _lowPopMonitorCts;
+        private static int _peakSessionPlayers;
+        private static bool _suppressedLowPopForCurrentLobby;
+        private static bool _userLeftWakeup;
+        private static bool _userLeftSubscribed;
         private static FullScreenMessage _cachedMessageInstance;
         private static TMP_Text _cachedMessageText;
 
         internal static void Cleanup()
         {
+            UnsubscribeUserLeftLobby();
             ClearQuickplaySession("Plugin unloaded");
             _cachedMessageInstance = null;
             _cachedMessageText = null;
@@ -53,10 +65,14 @@ namespace Quickplay
         internal static void MarkQuickplaySessionStarted()
         {
             CancelActiveCountdown("New Quickplay session started");
+            StopLowPopulationMonitor();
             _isQuickplaySession = true;
             _hasEnteredOnlineGameScene = false;
             _playedActiveCourse = false;
             _pendingDrivingRangeCountdown = false;
+            _peakSessionPlayers = 0;
+            _suppressedLowPopForCurrentLobby = false;
+            _userLeftWakeup = false;
             _pendingMainMenuAction = PendingMainMenuAction.None;
         }
 
@@ -65,16 +81,22 @@ namespace Quickplay
             if (_isQuickplaySession)
             {
                 _hasEnteredOnlineGameScene = true;
+                QuickplayHostReputation.OnEnteredOnlineClientSession();
+                EnsureLowPopulationMonitorRunning();
             }
         }
 
         internal static void ClearQuickplaySession(string reason)
         {
             CancelActiveCountdown(reason);
+            StopLowPopulationMonitor();
             _isQuickplaySession = false;
             _hasEnteredOnlineGameScene = false;
             _playedActiveCourse = false;
             _pendingDrivingRangeCountdown = false;
+            _peakSessionPlayers = 0;
+            _suppressedLowPopForCurrentLobby = false;
+            _userLeftWakeup = false;
             _pendingMainMenuAction = PendingMainMenuAction.None;
         }
 
@@ -106,6 +128,7 @@ namespace Quickplay
                 _playedActiveCourse = true;
                 _pendingDrivingRangeCountdown = false;
                 CancelActiveCountdown("Entered active course");
+                EnsureLowPopulationMonitorRunning();
             }
         }
 
@@ -385,10 +408,14 @@ namespace Quickplay
         internal static void OnClientStopped()
         {
             CancelActiveCountdown("Client stopped");
+            StopLowPopulationMonitor();
             _isQuickplaySession = false;
             _hasEnteredOnlineGameScene = false;
             _playedActiveCourse = false;
             _pendingDrivingRangeCountdown = false;
+            _peakSessionPlayers = 0;
+            _suppressedLowPopForCurrentLobby = false;
+            _userLeftWakeup = false;
             // Intentionally preserve _pendingMainMenuAction across the transition to MainMenu.
         }
 
@@ -614,6 +641,8 @@ namespace Quickplay
 
                 bool isManualRequeue = action == PendingMainMenuAction.PauseMenuRequeue
                     || action == PendingMainMenuAction.ManualDisconnectRequeue;
+                bool bypassAfterMatchGate = isManualRequeue
+                    || action == PendingMainMenuAction.LowPopulationImmediateRequeue;
                 if (mainMenu == null || ct.IsCancellationRequested)
                 {
                     return;
@@ -625,7 +654,7 @@ namespace Quickplay
                     return;
                 }
 
-                if (!isManualRequeue && (Plugin.AutoRequeueAfterMatch == null || !Plugin.AutoRequeueAfterMatch.Value))
+                if (!bypassAfterMatchGate && (Plugin.AutoRequeueAfterMatch == null || !Plugin.AutoRequeueAfterMatch.Value))
                 {
                     Plugin.LogDebug($"Skipping {action} on main menu: Auto-Requeue AfterMatch is false.");
                     return;
@@ -667,13 +696,17 @@ namespace Quickplay
                     return;
                 }
 
-                if (action == PendingMainMenuAction.ImmediateRequeue || isManualRequeue)
+                if (action == PendingMainMenuAction.ImmediateRequeue
+                    || action == PendingMainMenuAction.LowPopulationImmediateRequeue
+                    || isManualRequeue)
                 {
                     Plugin.LogDebug(action == PendingMainMenuAction.PauseMenuRequeue
                         ? "Pause Menu 'Find new match' starting Quickplay on main menu."
                         : action == PendingMainMenuAction.ManualDisconnectRequeue
                             ? "Disconnect modal 'Find new match' starting Quickplay on main menu."
-                            : "Auto-requeue starting Quickplay on main menu.");
+                            : action == PendingMainMenuAction.LowPopulationImmediateRequeue
+                                ? "Low-population auto-requeue starting Quickplay on main menu."
+                                : "Auto-requeue starting Quickplay on main menu.");
                     FullScreenMessage.Hide();
                     QuickplayController.StartQuickplay(mainMenu);
                     return;
@@ -866,7 +899,359 @@ namespace Quickplay
             return QuickplayLocalization.Format(key, secondsRemaining);
         }
 
-        private static void UpdateFullScreenMessageTextInPlace(string text)
+        internal static bool ShouldTriggerLowPopulation(int currentPlayers, int peakPlayers, int threshold, bool suppressed)
+        {
+            return !suppressed
+                && threshold >= 2
+                && currentPlayers >= 1
+                && peakPlayers > threshold
+                && currentPlayers <= threshold;
+        }
+
+        private static void EnsureUserLeftSubscribed()
+        {
+            if (_userLeftSubscribed)
+            {
+                return;
+            }
+
+            _userLeftSubscribed = true;
+            BEosLobbyManager.UserLeftLobby += OnEosUserLeftLobby;
+        }
+
+        private static void UnsubscribeUserLeftLobby()
+        {
+            if (!_userLeftSubscribed)
+            {
+                return;
+            }
+
+            _userLeftSubscribed = false;
+            BEosLobbyManager.UserLeftLobby -= OnEosUserLeftLobby;
+        }
+
+        private static void OnEosUserLeftLobby(ProductUserId userId)
+        {
+            ProductUserId localUserId = EOSManager.Instance != null
+                ? EOSManager.Instance.GetProductUserId()
+                : null;
+            if (localUserId != null && userId == localUserId)
+            {
+                return;
+            }
+
+            _userLeftWakeup = true;
+        }
+
+        private static void EnsureLowPopulationMonitorRunning()
+        {
+            if (!_isQuickplaySession
+                || !_hasEnteredOnlineGameScene
+                || !NetworkClient.active
+                || NetworkServer.active
+                || _lowPopMonitorCts != null)
+            {
+                return;
+            }
+
+            EnsureUserLeftSubscribed();
+            CancellationTokenSource cts = new CancellationTokenSource();
+            _lowPopMonitorCts = cts;
+            MonitorLowPopulationAsync(cts).Forget();
+        }
+
+        private static void StopLowPopulationMonitor()
+        {
+            if (_lowPopMonitorCts != null)
+            {
+                CancellationTokenSource cts = _lowPopMonitorCts;
+                _lowPopMonitorCts = null;
+                try
+                {
+                    cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+
+                try
+                {
+                    cts.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        private static int GetCurrentLobbyMemberCount()
+        {
+            BEosLobby lobby = BEosLobbyManager.CurrentLobby;
+            if (lobby == null || !lobby.IsValid())
+            {
+                return 0;
+            }
+
+            return lobby.MemberCount > (uint)int.MaxValue ? int.MaxValue : (int)lobby.MemberCount;
+        }
+
+        private static bool CanEvaluateLowPopulationNow(out int currentPlayers, out int threshold)
+        {
+            currentPlayers = 0;
+            threshold = Plugin.AutoRequeueBelowPlayers != null
+                ? Mathf.Clamp(Plugin.AutoRequeueBelowPlayers.Value, 0, 16)
+                : 0;
+
+            if (Plugin.Enabled == null || !Plugin.Enabled.Value)
+            {
+                return false;
+            }
+
+            if (!_isQuickplaySession || !_hasEnteredOnlineGameScene)
+            {
+                return false;
+            }
+
+            if (!NetworkClient.active || NetworkServer.active)
+            {
+                return false;
+            }
+
+            if (BNetworkManager.CurrentlyPlayingOffline || BNetworkManager.IsOfflineOrLoggedOut)
+            {
+                return false;
+            }
+
+            if (BNetworkManager.IsChangingScene || !IsLoadingScreenIdle())
+            {
+                return false;
+            }
+
+            currentPlayers = GetCurrentLobbyMemberCount();
+            if (currentPlayers > _peakSessionPlayers)
+            {
+                _peakSessionPlayers = currentPlayers;
+            }
+
+            if (_countdownCts != null || FullScreenMessage.IsDisplayingAnyMessage)
+            {
+                return false;
+            }
+
+            return ShouldTriggerLowPopulation(currentPlayers, _peakSessionPlayers, threshold, _suppressedLowPopForCurrentLobby);
+        }
+
+        private static async UniTaskVoid MonitorLowPopulationAsync(CancellationTokenSource cts)
+        {
+            CancellationToken ct = cts.Token;
+            try
+            {
+                while (!ct.IsCancellationRequested
+                    && _isQuickplaySession
+                    && NetworkClient.active
+                    && !NetworkServer.active)
+                {
+                    _userLeftWakeup = false;
+                    if (CanEvaluateLowPopulationNow(out int currentPlayers, out int threshold))
+                    {
+                        Plugin.LogDebug($"Quickplay lobby dropped to {currentPlayers} players (peak={_peakSessionPlayers}, threshold={threshold}); waiting {LowPopDebounceSeconds:F0}s debounce.");
+                        await UniTask.WaitForSeconds(LowPopDebounceSeconds, true, PlayerLoopTiming.Update, ct, false);
+
+                        if (!ct.IsCancellationRequested
+                            && CanEvaluateLowPopulationNow(out int confirmedPlayers, out int confirmedThreshold))
+                        {
+                            int delay = GetDelaySeconds();
+                            if (delay <= 0)
+                            {
+                                if (!IsExitingToMainMenu())
+                                {
+                                    Plugin.LogDebug($"Lobby remained at {confirmedPlayers} players (delay=0s); exiting to main menu to auto-requeue.");
+                                    _pendingMainMenuAction = PendingMainMenuAction.LowPopulationImmediateRequeue;
+                                    GameManager.ExitToMainMenu(false, false, null);
+                                }
+
+                                return;
+                            }
+
+                            await RunLowPopulationCountdownAsync(confirmedPlayers, confirmedThreshold, delay);
+                        }
+                    }
+
+                    double sliceEnd = Time.realtimeSinceStartupAsDouble + LowPopPollIntervalSeconds;
+                    while (!ct.IsCancellationRequested
+                        && !_userLeftWakeup
+                        && Time.realtimeSinceStartupAsDouble < sliceEnd)
+                    {
+                        await UniTask.Delay(LowPopWakePollSliceMs, true, PlayerLoopTiming.Update, ct);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogError("Error in low-population auto-requeue monitor: " + ex);
+            }
+            finally
+            {
+                if (ReferenceEquals(_lowPopMonitorCts, cts))
+                {
+                    _lowPopMonitorCts = null;
+                }
+
+                try
+                {
+                    cts.Dispose();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
+        }
+
+        private static async UniTask RunLowPopulationCountdownAsync(int initialPlayers, int threshold, int delaySeconds)
+        {
+            CancellationTokenSource cts = ResetCountdownCts();
+            CancellationToken ct = cts.Token;
+
+            try
+            {
+                if (FullScreenMessage.IsDisplayingAnyMessage || FullScreenMessage.IsDisplayingError)
+                {
+                    return;
+                }
+
+                bool decided = false;
+                FullScreenMessage.Show(
+                    new FullScreenMessage.MessageOptions(FormatLowPopulationMessage(initialPlayers, delaySeconds), QuickplayLocalization.Get(QuickplayTextKey.Quickplay), false),
+                    new FullScreenMessage.ButtonEntry(
+                        QuickplayLocalization.Get(QuickplayTextKey.FindNow),
+                        () =>
+                        {
+                            if (decided)
+                            {
+                                return;
+                            }
+
+                            decided = true;
+                            Plugin.LogDebug("User selected 'Find Now' on low-population auto-requeue prompt.");
+                            CancelActiveCountdown("User chose Find Now (low population)");
+                            _pendingMainMenuAction = PendingMainMenuAction.LowPopulationImmediateRequeue;
+                            GameManager.ExitToMainMenu(false, false, null);
+                        },
+                        false,
+                        true,
+                        false
+                    ),
+                    new FullScreenMessage.ButtonEntry(
+                        QuickplayLocalization.Get(QuickplayTextKey.StayInLobby),
+                        () =>
+                        {
+                            if (decided)
+                            {
+                                return;
+                            }
+
+                            decided = true;
+                            _suppressedLowPopForCurrentLobby = true;
+                            Plugin.LogDebug("User selected 'Stay in Lobby' on low-population auto-requeue prompt; suppressing further low-population prompts in this lobby.");
+                            CancelActiveCountdown("User chose Stay in Lobby (low population)");
+                            FullScreenMessage.Hide();
+                        },
+                        true,
+                        false,
+                        false
+                    )
+                );
+
+                bool completed = await RunCountdownLoopAsync(
+                    delaySeconds,
+                    () => decided,
+                    () =>
+                    {
+                        if (!_isQuickplaySession || !NetworkClient.active || NetworkServer.active)
+                        {
+                            return "client disconnected or hosting";
+                        }
+
+                        int nowPlayers = GetCurrentLobbyMemberCount();
+                        if (nowPlayers > threshold)
+                        {
+                            if (!FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
+                            {
+                                FullScreenMessage.Hide();
+                            }
+
+                            return $"lobby refilled to {nowPlayers} players";
+                        }
+
+                        if (FullScreenMessage.IsDisplayingError)
+                        {
+                            return "an error dialog appeared";
+                        }
+
+                        if (!FullScreenMessage.IsDisplayingAnyMessage)
+                        {
+                            _suppressedLowPopForCurrentLobby = true;
+                            return "prompt was dismissed";
+                        }
+
+                        return null;
+                    },
+                    secs =>
+                    {
+                        int nowPlayers = GetCurrentLobbyMemberCount();
+                        return FormatLowPopulationMessage(nowPlayers > 0 ? nowPlayers : initialPlayers, secs);
+                    },
+                    "Low-population auto-requeue",
+                    ct
+                );
+
+                if (!completed || decided || ct.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                if (!_isQuickplaySession
+                    || !NetworkClient.active
+                    || NetworkServer.active
+                    || (Plugin.Enabled != null && !Plugin.Enabled.Value))
+                {
+                    return;
+                }
+
+                int finalPlayers = GetCurrentLobbyMemberCount();
+                if (finalPlayers > threshold)
+                {
+                    FullScreenMessage.Hide();
+                    return;
+                }
+
+                decided = true;
+                Plugin.LogDebug($"Low-population auto-requeue countdown finished ({finalPlayers} players); exiting to main menu.");
+                _pendingMainMenuAction = PendingMainMenuAction.LowPopulationImmediateRequeue;
+                GameManager.ExitToMainMenu(false, false, null);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogError("Error during low-population auto-requeue countdown: " + ex);
+            }
+            finally
+            {
+                DisposeCountdownCtsIfCurrent(cts);
+            }
+        }
+
+        private static string FormatLowPopulationMessage(int currentPlayers, int secondsRemaining)
+        {
+            return QuickplayLocalization.Format(QuickplayTextKey.LowPopulationCountdown, currentPlayers, secondsRemaining);
+        }
+
+        internal static void UpdateFullScreenMessageTextInPlace(string text)
         {
             FullScreenMessage instance = FullScreenMessage.Instance;
             if (FullScreenMessageTextField == null || instance == null)
