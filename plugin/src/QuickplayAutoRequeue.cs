@@ -908,6 +908,21 @@ namespace Quickplay
                 && currentPlayers <= threshold;
         }
 
+        internal static bool ShouldSuppressLowPopOnModalCleared(bool isChangingScene, bool isLoadingScreenIdle)
+        {
+            return !isChangingScene && isLoadingScreenIdle;
+        }
+
+        internal static bool CanEvaluateLowPopUiState(bool pauseMenuPaused, bool hasActiveCountdown, bool displayingAnyMessage)
+        {
+            return !pauseMenuPaused && !hasActiveCountdown && !displayingAnyMessage;
+        }
+
+        internal static bool ShouldCompleteLowPopulationExit(int finalPlayers, int liveThreshold)
+        {
+            return liveThreshold >= 2 && finalPlayers >= 1 && finalPlayers <= liveThreshold;
+        }
+
         private static void EnsureUserLeftSubscribed()
         {
             if (_userLeftSubscribed)
@@ -1033,7 +1048,7 @@ namespace Quickplay
                 _peakSessionPlayers = currentPlayers;
             }
 
-            if (_countdownCts != null || FullScreenMessage.IsDisplayingAnyMessage)
+            if (!CanEvaluateLowPopUiState(PauseMenu.IsPaused, _countdownCts != null, FullScreenMessage.IsDisplayingAnyMessage))
             {
                 return false;
             }
@@ -1175,8 +1190,26 @@ namespace Quickplay
                             return "client disconnected or hosting";
                         }
 
+                        if (BNetworkManager.IsChangingScene || !IsLoadingScreenIdle())
+                        {
+                            return "scene transition started";
+                        }
+
+                        int liveThreshold = Plugin.AutoRequeueBelowPlayers != null
+                            ? Mathf.Clamp(Plugin.AutoRequeueBelowPlayers.Value, 0, 16)
+                            : 0;
+                        if (liveThreshold < 2)
+                        {
+                            if (!FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
+                            {
+                                FullScreenMessage.Hide();
+                            }
+
+                            return "BelowPlayers disabled in config";
+                        }
+
                         int nowPlayers = GetCurrentLobbyMemberCount();
-                        if (nowPlayers > threshold)
+                        if (nowPlayers > liveThreshold)
                         {
                             if (!FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
                             {
@@ -1193,7 +1226,11 @@ namespace Quickplay
 
                         if (!FullScreenMessage.IsDisplayingAnyMessage)
                         {
-                            _suppressedLowPopForCurrentLobby = true;
+                            if (ShouldSuppressLowPopOnModalCleared(BNetworkManager.IsChangingScene, IsLoadingScreenIdle()))
+                            {
+                                _suppressedLowPopForCurrentLobby = true;
+                            }
+
                             return "prompt was dismissed";
                         }
 
@@ -1221,10 +1258,17 @@ namespace Quickplay
                     return;
                 }
 
+                int finalThreshold = Plugin.AutoRequeueBelowPlayers != null
+                    ? Mathf.Clamp(Plugin.AutoRequeueBelowPlayers.Value, 0, 16)
+                    : 0;
                 int finalPlayers = GetCurrentLobbyMemberCount();
-                if (finalPlayers > threshold)
+                if (!ShouldCompleteLowPopulationExit(finalPlayers, finalThreshold))
                 {
-                    FullScreenMessage.Hide();
+                    if (!FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
+                    {
+                        FullScreenMessage.Hide();
+                    }
+
                     return;
                 }
 

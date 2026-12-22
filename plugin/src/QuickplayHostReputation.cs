@@ -263,7 +263,9 @@ namespace Quickplay
                 return true;
             }
 
-            float refreshed = Math.Min(MaxStackedPenalty, Math.Max(remaining, PoorQualityPenalty));
+            float refreshed = PenalizedHosts.TryGetValue(hostOwnerId, out HostPenaltyEntry existing) && now < existing.ExpiresAt
+                ? Math.Min(MaxStackedPenalty, Math.Max(existing.InitialPenalty, PoorQualityPenalty))
+                : PoorQualityPenalty;
             PenalizedHosts[hostOwnerId] = new HostPenaltyEntry(refreshed, now + PenaltyDurationSeconds);
             return false;
         }

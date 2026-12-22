@@ -68,6 +68,7 @@ namespace Quickplay
         private static MainMenu _pendingRestartMainMenu;
         private static bool _pendingRestartKeepSearching;
         private static string _lastProgressMessage;
+        private static bool _ownsProgressModal;
 
         internal static bool IsRunning => _isRunning;
 
@@ -76,6 +77,7 @@ namespace Quickplay
             _pendingRestartMainMenu = null;
             _pendingRestartKeepSearching = false;
             _lastProgressMessage = null;
+            _ownsProgressModal = false;
             CancelActiveSession("Plugin unloaded");
             QuickplayEosSession.Cleanup();
             RecentlyFailedLobbies.Clear();
@@ -167,6 +169,7 @@ namespace Quickplay
             _pendingRestartMainMenu = null;
             _pendingRestartKeepSearching = false;
             _lastProgressMessage = null;
+            _ownsProgressModal = false;
 
             if (_activeCts != null)
             {
@@ -186,6 +189,7 @@ namespace Quickplay
         private static void ShowOfflinePrompt(MainMenu mainMenu)
         {
             _lastProgressMessage = null;
+            _ownsProgressModal = false;
             FullScreenMessage.Show(
                 new FullScreenMessage.MessageOptions(Localization.UI.INITIALIZATION_Message_CannotJoinWhenOffline, null, false),
                 new FullScreenMessage.ButtonEntry(
@@ -211,6 +215,7 @@ namespace Quickplay
             _pendingRestartMainMenu = null;
             _pendingRestartKeepSearching = false;
             _lastProgressMessage = null;
+            _ownsProgressModal = false;
             _activeCts = new CancellationTokenSource();
             CancellationToken ct = _activeCts.Token;
 
@@ -224,6 +229,11 @@ namespace Quickplay
                 while (true)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (keepSearching && ShouldAbortKeepSearching(mainMenu, checkModalDismissed: false))
+                    {
+                        return;
+                    }
+
                     searchCycle++;
 
                     PruneExpiredCache(RecentlyFailedLobbies);
@@ -234,6 +244,11 @@ namespace Quickplay
                     {
                         bool eosReady = await QuickplayEosSession.WaitForOngoingProcessBeforeStartAsync(updateStatus, ct);
                         if (ct.IsCancellationRequested || mainMenu == null)
+                        {
+                            return;
+                        }
+
+                        if (keepSearching && ShouldAbortKeepSearching(mainMenu, checkModalDismissed: false))
                         {
                             return;
                         }
@@ -270,6 +285,11 @@ namespace Quickplay
                         return;
                     }
 
+                    if (keepSearching && ShouldAbortKeepSearching(mainMenu, checkModalDismissed: false))
+                    {
+                        return;
+                    }
+
                     bool joinAttemptsFailed = false;
                     if (searchResult.Candidates.Count > 0)
                     {
@@ -294,6 +314,11 @@ namespace Quickplay
                         }
 
                         if (firstOutcome.CanceledOrAborted || firstOutcome.PreservedErrorModal)
+                        {
+                            return;
+                        }
+
+                        if (keepSearching && ShouldAbortKeepSearching(mainMenu, checkModalDismissed: false))
                         {
                             return;
                         }
@@ -323,6 +348,11 @@ namespace Quickplay
                             );
 
                             if (ct.IsCancellationRequested || mainMenu == null)
+                            {
+                                return;
+                            }
+
+                            if (keepSearching && ShouldAbortKeepSearching(mainMenu, checkModalDismissed: false))
                             {
                                 return;
                             }
@@ -399,6 +429,7 @@ namespace Quickplay
                 if (_pendingRestartMainMenu == null && !FullScreenMessage.IsDisplayingError)
                 {
                     _lastProgressMessage = null;
+                    _ownsProgressModal = false;
                     FullScreenMessage.Hide();
                 }
 
@@ -439,6 +470,7 @@ namespace Quickplay
                 else
                 {
                     _lastProgressMessage = null;
+                    _ownsProgressModal = false;
                 }
             }
         }
@@ -458,16 +490,8 @@ namespace Quickplay
             {
                 ct.ThrowIfCancellationRequested();
 
-                string abortReason = GetKeepSearchingAbortReason(mainMenu);
-                if (abortReason != null)
+                if (ShouldAbortKeepSearching(mainMenu, checkModalDismissed: true))
                 {
-                    Plugin.LogDebug($"Stopping Keep Searching queue: {abortReason}.");
-                    if (!FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
-                    {
-                        _lastProgressMessage = null;
-                        FullScreenMessage.Hide();
-                    }
-
                     return false;
                 }
 
@@ -490,39 +514,82 @@ namespace Quickplay
             }
         }
 
-        private static string GetKeepSearchingAbortReason(MainMenu mainMenu)
+        private static bool ShouldAbortKeepSearching(MainMenu mainMenu, bool checkModalDismissed)
         {
-            if (mainMenu == null)
+            string abortReason = EvaluateKeepSearchingAbort(
+                mainMenuNull: mainMenu == null,
+                enabled: Plugin.Enabled != null && Plugin.Enabled.Value,
+                isOfflineOrLoggedOut: BNetworkManager.IsOfflineOrLoggedOut,
+                hasPendingInvite: !string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu),
+                networkActive: NetworkClient.active || NetworkServer.active,
+                displayingError: FullScreenMessage.IsDisplayingError,
+                checkModalDismissed: checkModalDismissed,
+                displayingAnyMessage: FullScreenMessage.IsDisplayingAnyMessage,
+                out bool shouldHideModal
+            );
+
+            if (abortReason == null)
+            {
+                return false;
+            }
+
+            Plugin.LogDebug($"Stopping Keep Searching queue: {abortReason}.");
+            _ownsProgressModal = false;
+            _lastProgressMessage = null;
+            if (shouldHideModal && !FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
+            {
+                FullScreenMessage.Hide();
+            }
+
+            return true;
+        }
+
+        internal static string EvaluateKeepSearchingAbort(
+            bool mainMenuNull,
+            bool enabled,
+            bool isOfflineOrLoggedOut,
+            bool hasPendingInvite,
+            bool networkActive,
+            bool displayingError,
+            bool checkModalDismissed,
+            bool displayingAnyMessage,
+            out bool shouldHideModal)
+        {
+            shouldHideModal = false;
+
+            if (mainMenuNull)
             {
                 return "main menu destroyed";
             }
 
-            if (Plugin.Enabled == null || !Plugin.Enabled.Value)
+            if (!enabled)
             {
+                shouldHideModal = true;
                 return "Quickplay disabled in config";
             }
 
-            if (BNetworkManager.IsOfflineOrLoggedOut)
+            if (isOfflineOrLoggedOut)
             {
+                shouldHideModal = true;
                 return "offline or logged out";
             }
 
-            if (!string.IsNullOrEmpty(BNetworkManager.EosLobbyToConnectToFromMainMenu))
+            if (hasPendingInvite)
             {
                 return "Steam/EOS preset lobby invite is pending";
             }
 
-            if (NetworkClient.active || NetworkServer.active)
+            if (networkActive)
             {
                 return "a network session became active";
             }
 
-            if (FullScreenMessage.IsDisplayingError)
+            if (displayingError)
             {
                 return "an error dialog appeared";
             }
 
-            if (!FullScreenMessage.IsDisplayingAnyMessage)
+            if (checkModalDismissed && !displayingAnyMessage)
             {
                 return "progress modal was dismissed";
             }
@@ -713,6 +780,7 @@ namespace Quickplay
                     // before we clear it and show candidate i+1's joining progress.
                     await UniTask.Yield(PlayerLoopTiming.Update, ct);
                     _lastProgressMessage = null;
+                    _ownsProgressModal = false;
                     FullScreenMessage.Hide();
                     continue;
                 }
@@ -727,6 +795,11 @@ namespace Quickplay
             return new CandidateBatchOutcome(false, false, false, attemptsUsed);
         }
 
+        internal static bool CanUpdateProgressModalInPlace(bool ownsProgressModal, bool displayingAnyMessage, bool displayingError)
+        {
+            return ownsProgressModal && displayingAnyMessage && !displayingError;
+        }
+
         private static void ShowProgressMessage(string message, CancellationToken ct)
         {
             if (ct.IsCancellationRequested)
@@ -734,20 +807,26 @@ namespace Quickplay
                 return;
             }
 
-            if (FullScreenMessage.IsDisplayingAnyMessage
-                && !FullScreenMessage.IsDisplayingError
-                && string.Equals(_lastProgressMessage, message, StringComparison.Ordinal))
+            if (CanUpdateProgressModalInPlace(_ownsProgressModal, FullScreenMessage.IsDisplayingAnyMessage, FullScreenMessage.IsDisplayingError))
             {
+                if (!string.Equals(_lastProgressMessage, message, StringComparison.Ordinal))
+                {
+                    _lastProgressMessage = message;
+                    QuickplayAutoRequeue.UpdateFullScreenMessageTextInPlace(message);
+                }
+
                 return;
             }
 
             _lastProgressMessage = message;
+            _ownsProgressModal = true;
             FullScreenMessage.Show(
                 new FullScreenMessage.MessageOptions(message, QuickplayLocalization.Get(QuickplayTextKey.Quickplay), false),
                 new FullScreenMessage.ButtonEntry(
                     Localization.UI.MISC_Cancel,
                     () =>
                     {
+                        _ownsProgressModal = false;
                         CancelActiveSession("Canceled by user");
                         FullScreenMessage.Hide();
                         if (NetworkClient.active && BNetworkManager.singleton != null)
@@ -765,6 +844,7 @@ namespace Quickplay
         private static void ShowNoLobbiesFoundModal(MainMenu mainMenu, string message)
         {
             _lastProgressMessage = null;
+            _ownsProgressModal = false;
             // Verified against ui_assets_all (Full-screen message.prefab): FullScreenMessage.buttons.Length == 4.
             FullScreenMessage.Show(
                 new FullScreenMessage.MessageOptions(message, QuickplayLocalization.Get(QuickplayTextKey.Quickplay), false),
@@ -1045,6 +1125,7 @@ namespace Quickplay
                         if (!FullScreenMessage.SuppressClearOnNonOfflineSceneLoad)
                         {
                             _lastProgressMessage = null;
+                            _ownsProgressModal = false;
                             FullScreenMessage.Hide();
                         }
 
@@ -1100,6 +1181,7 @@ namespace Quickplay
             if (userCanceledAuth || cancellationToken.IsCancellationRequested)
             {
                 _lastProgressMessage = null;
+                _ownsProgressModal = false;
                 FullScreenMessage.Hide();
                 return MirrorConnectOutcome.Canceled;
             }
