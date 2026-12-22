@@ -24,6 +24,7 @@ namespace Quickplay
         public bool IsProGolf { get; }
         public bool IsCustomOrDevConsole { get; }
         public bool IsRecentlyLeft { get; }
+        public float HostPenalty { get; }
         public float Score { get; }
 
         public QuickplayCandidate(
@@ -41,6 +42,7 @@ namespace Quickplay
             bool isProGolf,
             bool isCustomOrDevConsole,
             bool isRecentlyLeft,
+            float hostPenalty,
             float score)
         {
             Lobby = lobby;
@@ -57,6 +59,7 @@ namespace Quickplay
             IsProGolf = isProGolf;
             IsCustomOrDevConsole = isCustomOrDevConsole;
             IsRecentlyLeft = isRecentlyLeft;
+            HostPenalty = hostPenalty;
             Score = score;
         }
     }
@@ -64,11 +67,15 @@ namespace Quickplay
     internal static class QuickplayLobbyScorer
     {
         internal const string DrivingRangeKey = "DrivingRange";
+        internal const string CustomCourseKey = "HOLE_INFO_CourseName_Custom";
         private const string PresetProGolfName = nameof(MatchSetupRules.Preset.ProGolf);
         private const string PresetCustomName = nameof(MatchSetupRules.Preset.Custom);
         private const string ItemsCustomName = nameof(MatchSetupRules.ItemsPreset.Custom);
         private const float UnknownPingPenalty = 190f;
+        private const float MaxScoreJitter = 5f;
         private const int MaxSteamPingLocationLength = 512;
+
+        private static readonly System.Random JitterRandom = new System.Random();
 
         private readonly struct LobbyRuleFlags
         {
@@ -119,17 +126,28 @@ namespace Quickplay
             bool hasLocalTimeZone = GameManager.TryGetLocalIANATimeZone(out localTimeZone);
             string localContinent = hasLocalTimeZone ? GetContinent(localTimeZone) : string.Empty;
 
-            bool preferActiveMatches = Plugin.PreferredMatchState.Value == PreferredMatchState.ActiveMatches;
+            PreferredMatchState preferredMatchState = Plugin.PreferredMatchState.Value;
             PreferredGameMode preferredMode = Plugin.PreferredMode.Value;
+            PreferredLobbySize preferredLobbySize = Plugin.PreferredLobbySize.Value;
             bool deprioritizeCustom = Plugin.DeprioritizeCustomLobbies.Value;
+            bool strictLobbyHop = Plugin.StrictLobbyHop.Value;
             bool classicOnly = Plugin.ClassicOnly.Value;
             bool excludeProGolf = Plugin.ExcludeProGolf.Value;
+            bool excludeCustomItems = Plugin.ExcludeCustomItems.Value;
             bool excludeDevConsole = Plugin.ExcludeDevConsole.Value;
+            bool excludeCustomCourses = Plugin.ExcludeCustomCourses.Value;
             int maxPingMs = Mathf.Clamp(Plugin.MaxPingMs.Value, 0, 500);
             int minPlayers = Mathf.Clamp(Plugin.MinPlayers.Value, 1, 16);
+            int maxPlayersFilter = Mathf.Clamp(Plugin.MaxPlayers.Value, 0, 64);
             bool skipFinalHole = Plugin.SkipFinalHole.Value;
+            int maxMatchProgressPercent = Mathf.Clamp(Plugin.MaxMatchProgressPercent.Value, 0, 99);
             int maxCourseLength = Mathf.Clamp(Plugin.MaxCourseLength.Value, 0, 100);
             bool debugLogging = Plugin.DebugLogging != null && Plugin.DebugLogging.Value;
+
+            if (maxPlayersFilter > 0 && maxPlayersFilter < minPlayers)
+            {
+                Plugin.LogDebug($"Config warning: MinPlayers ({minPlayers}) exceeds MaxPlayers ({maxPlayersFilter}); no lobbies can match both filters.");
+            }
 
             List<QuickplayCandidate> candidates = new List<QuickplayCandidate>();
 
@@ -145,7 +163,14 @@ namespace Quickplay
                     continue;
                 }
 
-                if (currentPlayers < minPlayers)
+                if (!PassesPlayerCountFilter(currentPlayers, minPlayers, maxPlayersFilter))
+                {
+                    filteredOutByConfigCount++;
+                    continue;
+                }
+
+                bool isRecentlyLeft = recentlyLeftLobbyIds != null && recentlyLeftLobbyIds.Contains(lobby.Id);
+                if (strictLobbyHop && isRecentlyLeft)
                 {
                     filteredOutByConfigCount++;
                     continue;
@@ -163,7 +188,19 @@ namespace Quickplay
                     continue;
                 }
 
+                if (ExceedsMaxMatchProgress(isActiveMatch, courseProgress, courseLength, maxMatchProgressPercent))
+                {
+                    filteredOutByConfigCount++;
+                    continue;
+                }
+
                 if (maxCourseLength > 0 && courseLength > maxCourseLength)
+                {
+                    filteredOutByConfigCount++;
+                    continue;
+                }
+
+                if (excludeCustomCourses && isActiveMatch && string.Equals(courseName, CustomCourseKey, StringComparison.Ordinal))
                 {
                     filteredOutByConfigCount++;
                     continue;
@@ -191,6 +228,12 @@ namespace Quickplay
                     continue;
                 }
 
+                if (excludeCustomItems && isCustomItems)
+                {
+                    filteredOutByConfigCount++;
+                    continue;
+                }
+
                 if (excludeDevConsole && isDevConsole)
                 {
                     filteredOutByConfigCount++;
@@ -203,8 +246,6 @@ namespace Quickplay
                     filteredOutByConfigCount++;
                     continue;
                 }
-
-                bool isRecentlyLeft = recentlyLeftLobbyIds != null && recentlyLeftLobbyIds.Contains(lobby.Id);
 
                 string rulesLabel = string.Empty;
                 if (debugLogging)
@@ -224,6 +265,9 @@ namespace Quickplay
                     }
                 }
 
+                float hostPenalty = QuickplayHostReputation.GetHostPenalty(lobby.OwnerId);
+                float scoreJitter = NextScoreJitter();
+
                 float score = ComputeScore(
                     pingMs,
                     currentPlayers,
@@ -237,9 +281,12 @@ namespace Quickplay
                     isCustomItems,
                     isDevConsole,
                     isRecentlyLeft,
-                    preferActiveMatches,
+                    preferredMatchState,
                     preferredMode,
-                    deprioritizeCustom
+                    preferredLobbySize,
+                    deprioritizeCustom,
+                    hostPenalty,
+                    scoreJitter
                 );
 
                 candidates.Add(new QuickplayCandidate(
@@ -257,6 +304,7 @@ namespace Quickplay
                     isProGolf,
                     isCustomOrDevConsole,
                     isRecentlyLeft,
+                    hostPenalty,
                     score
                 ));
             }
@@ -295,7 +343,8 @@ namespace Quickplay
             {
                 QuickplayCandidate c = candidates[i];
                 string modeLabel = c.GameMode == GameMode.Teams ? "Teams" : "FFA";
-                Plugin.LogDebug($"  #{i + 1} score={c.Score:F1} ping={c.EstimatedPingMs}ms({c.PingSource}) players={c.CurrentPlayers}/{c.MaxPlayers} active={c.IsActiveMatch} ({c.CourseProgress}/{c.CourseLength}) mode={c.RulesLabel}/{modeLabel} recentLeft={c.IsRecentlyLeft} name=\"{c.Name}\" id={c.Lobby.Id}");
+                string hostPenNote = c.HostPenalty > 0f ? $" hostPen=-{c.HostPenalty:F0}" : string.Empty;
+                Plugin.LogDebug($"  #{i + 1} score={c.Score:F1} ping={c.EstimatedPingMs}ms({c.PingSource}) players={c.CurrentPlayers}/{c.MaxPlayers} active={c.IsActiveMatch} ({c.CourseProgress}/{c.CourseLength}) mode={c.RulesLabel}/{modeLabel} recentLeft={c.IsRecentlyLeft}{hostPenNote} name=\"{c.Name}\" id={c.Lobby.Id}");
             }
         }
 
@@ -335,10 +384,26 @@ namespace Quickplay
                 return false;
             }
 
+            if (Plugin.ExcludeCustomItems != null && Plugin.ExcludeCustomItems.Value && ruleFlags.IsCustomItems)
+            {
+                rejectReason = "lobby items changed to Custom while ExcludeCustomItems is enabled";
+                return false;
+            }
+
             if (Plugin.ExcludeDevConsole != null && Plugin.ExcludeDevConsole.Value && ruleFlags.IsDevConsole)
             {
                 rejectReason = "lobby now has Console Commands enabled";
                 return false;
+            }
+
+            if (Plugin.ExcludeCustomCourses != null && Plugin.ExcludeCustomCourses.Value)
+            {
+                string courseName = GetStringAttribute(lobby, BEosLobbyManager.lobbyCourseKey, DrivingRangeKey);
+                if (string.Equals(courseName, CustomCourseKey, StringComparison.Ordinal))
+                {
+                    rejectReason = "lobby course changed to Custom while ExcludeCustomCourses is enabled";
+                    return false;
+                }
             }
 
             rejectReason = null;
@@ -364,6 +429,11 @@ namespace Quickplay
             }
 
             if (localUserId != null && lobby.OwnerId == localUserId)
+            {
+                return false;
+            }
+
+            if (QuickplayHostReputation.IsHostKicked(lobby.OwnerId))
             {
                 return false;
             }
@@ -437,7 +507,53 @@ namespace Quickplay
             return GameMode.FreeForAll;
         }
 
-        private static float ComputeScore(
+        internal static bool PassesPlayerCountFilter(int currentPlayers, int minPlayers, int maxPlayersFilter)
+        {
+            if (currentPlayers < minPlayers)
+            {
+                return false;
+            }
+
+            if (maxPlayersFilter > 0 && currentPlayers > maxPlayersFilter)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        internal static bool ExceedsMaxMatchProgress(bool isActiveMatch, int courseProgress, int courseLength, int maxMatchProgressPercent)
+        {
+            if (maxMatchProgressPercent <= 0 || !isActiveMatch || courseLength <= 0 || courseProgress <= 0)
+            {
+                return false;
+            }
+
+            float completedPercent = ((courseProgress - 1) * 100f) / courseLength;
+            return completedPercent >= maxMatchProgressPercent;
+        }
+
+        internal static bool MatchesPreferredLobbySize(int currentPlayers, PreferredLobbySize preferredSize)
+        {
+            switch (preferredSize)
+            {
+                case PreferredLobbySize.Small:
+                    return currentPlayers >= 2 && currentPlayers <= 6;
+                case PreferredLobbySize.Medium:
+                    return currentPlayers >= 6 && currentPlayers <= 12;
+                case PreferredLobbySize.Large:
+                    return currentPlayers >= 10;
+                default:
+                    return true;
+            }
+        }
+
+        internal static float NextScoreJitter()
+        {
+            return (float)(JitterRandom.NextDouble() * (MaxScoreJitter * 2.0) - MaxScoreJitter);
+        }
+
+        internal static float ComputeScore(
             int pingMs,
             int currentPlayers,
             int maxPlayers,
@@ -450,9 +566,12 @@ namespace Quickplay
             bool isCustomItems,
             bool isDevConsole,
             bool isRecentlyLeft,
-            bool preferActiveMatches,
+            PreferredMatchState preferredMatchState,
             PreferredGameMode preferredMode,
-            bool deprioritizeCustom)
+            PreferredLobbySize preferredLobbySize,
+            bool deprioritizeCustom,
+            float hostPenalty,
+            float scoreJitter)
         {
             float score = 1000f;
 
@@ -475,8 +594,9 @@ namespace Quickplay
                 score -= 156f + (pingMs - 150) * 2.2f;
             }
 
-            // 2. Match state: prioritize actively playing lobbies over Driving Range lobbies.
-            if (preferActiveMatches)
+            // 2. Match state preference (ActiveMatches / DrivingRange / Any).
+            bool isFinalHole = isActiveMatch && courseProgress > 0 && courseLength > 0 && courseProgress >= courseLength;
+            if (preferredMatchState == PreferredMatchState.ActiveMatches)
             {
                 if (isActiveMatch)
                 {
@@ -490,33 +610,35 @@ namespace Quickplay
                         {
                             score += 20f;
                         }
-                        else if (courseProgress >= courseLength)
+                        else if (isFinalHole)
                         {
                             score -= 45f;
                         }
                     }
                 }
             }
-
-            // 3. Population & join headroom: prefer populated games over solo lobbies while gently avoiding last-slot races.
-            //    1p = -60, 2-8p = +45..+81 (+6/player), 9-16p = +84..+105 (+3/player),
-            //    17+p = +120 (flat +15 mega-lobby boost above the 16-player cap).
-            int openSlots = maxPlayers - currentPlayers;
-            if (currentPlayers >= 2)
+            else if (preferredMatchState == PreferredMatchState.DrivingRange)
             {
-                int baseTierPlayers = Math.Min(currentPlayers, 8) - 2;
-                int highTierPlayers = Math.Max(0, Math.Min(currentPlayers, 16) - 8);
-                score += 45f + baseTierPlayers * 6f + highTierPlayers * 3f;
-
-                if (currentPlayers > 16)
+                if (!isActiveMatch)
                 {
-                    score += 15f;
+                    score += 110f;
+                }
+                else if (isFinalHole)
+                {
+                    score -= 45f;
                 }
             }
             else
             {
-                score -= 60f;
+                if (isFinalHole)
+                {
+                    score -= 30f;
+                }
             }
+
+            // 3. Population & preferred lobby size curve + open-slot headroom.
+            int openSlots = maxPlayers - currentPlayers;
+            score += ComputePopulationScore(currentPlayers, preferredLobbySize);
 
             if (openSlots >= 2)
             {
@@ -527,11 +649,7 @@ namespace Quickplay
                 score -= 8f;
             }
 
-            // 4. Game mode & rule preset ordering:
-            //    When PreferredMode == FreeForAll: Classic FFA (0) > Classic Teams (-25) > Custom/Pro Golf FFA (-50/-65) > Custom/Pro Golf Teams (-75/-90)
-            //    When PreferredMode == Teams:      Classic Teams (0) > Classic FFA (-25) > Custom/Pro Golf Teams (-50/-65) > Custom/Pro Golf FFA (-75/-90)
-            //    When PreferredMode == Any:        no mode bias (0)
-            //    Dev console stacks an additional -60 on top.
+            // 4. Game mode & rule preset ordering.
             if (preferredMode == PreferredGameMode.FreeForAll && isTeams)
             {
                 score -= 25f;
@@ -562,14 +680,63 @@ namespace Quickplay
                 }
             }
 
-            // 5. Heavy soft penalty for lobbies the player just left so Quickplay puts them into a fresh lobby
-            //    whenever another one is available, while still keeping it as a fallback if nothing else is online.
+            // 5. Heavy soft penalty for lobbies the player just left (when StrictLobbyHop is false).
             if (isRecentlyLeft)
             {
                 score -= 500f;
             }
 
+            // 6. Session-scoped host reputation penalty (timeouts / sustained poor connection quality).
+            if (hostPenalty > 0f)
+            {
+                score -= hostPenalty;
+            }
+
+            // 7. Bounded near-tie score jitter (+/-5 pts) to reduce simultaneous last-slot join races.
+            score += scoreJitter;
+
             return score;
+        }
+
+        private static float ComputePopulationScore(int currentPlayers, PreferredLobbySize preferredSize)
+        {
+            if (currentPlayers < 2)
+            {
+                return -60f;
+            }
+
+            switch (preferredSize)
+            {
+                case PreferredLobbySize.Small:
+                    if (currentPlayers == 2) return 70f;
+                    if (currentPlayers == 3) return 78f;
+                    if (currentPlayers <= 6) return 85f;
+                    if (currentPlayers <= 10) return 85f - (currentPlayers - 6) * 10f;
+                    return 25f;
+
+                case PreferredLobbySize.Medium:
+                    if (currentPlayers <= 5) return 45f + (currentPlayers - 2) * 10f;
+                    if (currentPlayers <= 12) return 90f;
+                    if (currentPlayers <= 16) return 90f - (currentPlayers - 12) * 8f;
+                    return 45f;
+
+                case PreferredLobbySize.Large:
+                    if (currentPlayers <= 8) return 35f + (currentPlayers - 2) * 5f;
+                    if (currentPlayers <= 16) return 70f + (currentPlayers - 8) * 5f;
+                    return 125f;
+
+                default:
+                    // Any: preserves 0.2.0 populated-lobby curve.
+                    int baseTierPlayers = Math.Min(currentPlayers, 8) - 2;
+                    int highTierPlayers = Math.Max(0, Math.Min(currentPlayers, 16) - 8);
+                    float popScore = 45f + baseTierPlayers * 6f + highTierPlayers * 3f;
+                    if (currentPlayers > 16)
+                    {
+                        popScore += 15f;
+                    }
+
+                    return popScore;
+            }
         }
 
         private static int CompareCandidates(QuickplayCandidate a, QuickplayCandidate b)

@@ -296,15 +296,18 @@ namespace Quickplay
                 return false;
             }
 
-            if (Plugin.PreferredMatchState.Value != PreferredMatchState.ActiveMatches)
+            PreferredMatchState matchState = Plugin.PreferredMatchState.Value;
+            if (matchState == PreferredMatchState.Any)
             {
                 return true;
             }
 
+            bool wantActive = matchState == PreferredMatchState.ActiveMatches;
             foreach (BEosLobby lobby in pass1Lobbies)
             {
                 string courseName = QuickplayLobbyScorer.GetStringAttribute(lobby, BEosLobbyManager.lobbyCourseKey, QuickplayLobbyScorer.DrivingRangeKey);
-                if (!string.Equals(courseName, QuickplayLobbyScorer.DrivingRangeKey, StringComparison.Ordinal))
+                bool isActive = !string.Equals(courseName, QuickplayLobbyScorer.DrivingRangeKey, StringComparison.Ordinal);
+                if (isActive == wantActive)
                 {
                     return true;
                 }
@@ -378,9 +381,9 @@ namespace Quickplay
             }
 
             QuickplayCandidate best = ranked[0];
-            if (best.IsRecentlyLeft)
+            if (best.IsRecentlyLeft || best.HostPenalty > 0f)
             {
-                // Always check Pass 2 for a fresh lobby before falling back to one the player just left.
+                // Always check Pass 2 for a fresh, clean-reputation lobby before settling.
                 return false;
             }
 
@@ -390,10 +393,21 @@ namespace Quickplay
                 return false;
             }
 
+            if (!QuickplayLobbyScorer.MatchesPreferredLobbySize(best.CurrentPlayers, Plugin.PreferredLobbySize.Value))
+            {
+                return false;
+            }
+
             bool goodPing = best.EstimatedPingMs >= 0 && best.EstimatedPingMs <= 120;
             bool hasHeadroom = best.OpenSlots >= 2 || best.MaxPlayers <= 2;
 
-            if (Plugin.PreferredMatchState.Value == PreferredMatchState.ActiveMatches && !best.IsActiveMatch)
+            PreferredMatchState matchState = Plugin.PreferredMatchState.Value;
+            if (matchState == PreferredMatchState.ActiveMatches && !best.IsActiveMatch)
+            {
+                return false;
+            }
+
+            if (matchState == PreferredMatchState.DrivingRange && best.IsActiveMatch)
             {
                 return false;
             }
