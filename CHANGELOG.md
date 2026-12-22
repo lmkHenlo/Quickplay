@@ -4,6 +4,22 @@ All notable changes to Quickplay are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- **Host reputation tracking (`[5. Advanced] HostReputation`, default `true`)**: Session-scoped `OwnerId` tracking that hard-skips hosts who kicked you for 20 minutes (even if they recreate the lobby with a new ID) and applies 10-minute linearly decaying soft penalties (capped at 400 pts) to hosts who timed out (in-session or during pre-scene Mirror connect) or showed sustained poor/jittery Mirror connections after a 15-second post-load warmup.
+- **Continuous queue ("Keep Searching")**: Replaced `Host Game` on the 4-button no-lobbies modal with **Keep Searching** (`Keep Searching`, `Retry`, `Browse Lobbies`, `Cancel`), polling every 12 seconds within EOS rate limits with live in-place countdown text until a match opens or you cancel (automatically aborting on offline state, friend invites, or error dialogs).
+- **Low-population auto-requeue (`[4. Auto-Requeue] BelowPlayers`, default `0`)**: Auto-requeues Quickplay lobbies that drop from above the configured player count down to or below it (active range `2`–`16`, independent of `AfterMatch`), with a peak-player guard so lobbies that started small are never exited, a 3-second debounce, mid-countdown refill detection, and per-lobby suppression when choosing **Stay in Lobby**.
+- **Strict lobby-hop (`[2. Preferences] StrictLobbyHop`, default `false`)**: Hard-skips recently left lobbies during `RecentlyLeftCooldownSeconds` instead of keeping them as fallback candidates.
+- **Lobby size preference & cap**: Added `[2. Preferences] PreferredLobbySize` (`Any`, `Small`, `Medium`, `Large`) for soft population scoring (and Pass-1 regional alignment when not `Any`) plus `[3. Filters] MaxPlayers` (`0`–`64`, `0` = no limit).
+- **Late-match progress cap (`[3. Filters] MaxMatchProgressPercent`, default `0`)**: Skips active matches whose completed hole percentage meets or exceeds the configured threshold (`1`–`99`; Hole 1 is always `0%` completed and never skipped).
+- **Granular custom filters**: Added `[3. Filters] ExcludeCustomItems` (ignored when `ClassicOnly = true`) and `[3. Filters] ExcludeCustomCourses` (independent of `ClassicOnly`), both also re-validated against fresh EOS attributes right after joining.
+- **Approximate ping clarity & near-tie score jitter**: Joining modal now prefixes coarse timezone ping estimates with `~` (`~50 ms`) while keeping exact Steam SDR pings unprefixed (`39 ms`), and scoring adds bounded `±5` pt jitter to reduce simultaneous last-slot join races across Quickplay users.
+- Full 19-language translations for all new **Keep Searching** and low-population countdown strings.
+
+### Changed
+- **BREAKING CHANGE (config key):** Replaced `[2. Preferences] PreferActiveMatches` with `[2. Preferences] PreferredMatchState` (`ActiveMatches`, `DrivingRange`, `Any`), allowing players to actively prefer Driving Range lobbies. Existing `0.2.0` (`[2. Preferences] PreferActiveMatches`) and legacy `0.1.x` (`[Matchmaking] PreferActiveMatches`) configs migrate automatically (`true` → `ActiveMatches`, `false` → `Any`) on first launch.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
@@ -42,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Configurable matchmaking filters, 3-way mode preference (`FreeForAll`, `Teams`, `Any`), recently-left lobby deprioritization, and optional post-match auto-requeue.
 - Full 19-language localization matching all locales supported by Super Battle Golf.
 
+[0.3.0]: https://github.com/lmkHenlo/Quickplay/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/lmkHenlo/Quickplay/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/lmkHenlo/Quickplay/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/lmkHenlo/Quickplay/releases/tag/v0.1.0
