@@ -1,6 +1,6 @@
 # Playtest Checklist
 
-Target build: Super Battle Golf `1.5.0-850`.
+Target build: Super Battle Golf `1.5.1-868`.
 
 ## 1. Main Menu UI & Localization
 
@@ -21,8 +21,10 @@ Target build: Super Battle Golf `1.5.0-850`.
   - Test `PreferredMatchState = ActiveMatches`, `DrivingRange`, and `Any` and verify Driving Range lobbies rank `+110` pts above active matches under `DrivingRange` and gate Pass-1 early exit accordingly.
   - Test `PreferredLobbySize = Small` (favors 2–6p), `Medium` (6–12p), `Large` (10+p), and `Any` (default curve).
   - With `StrictLobbyHop = true` and `RecentlyLeftCooldownSeconds > 0`, click Pause → `Find new match` when only your previous lobby is online and verify Quickplay shows the no-lobbies modal instead of bouncing back into the same room.
-- [ ] **Hard filters (`[3. Filters]`: `ClassicOnly`, `ExcludeProGolf`, `ExcludeCustomItems`, `ExcludeDevConsole`, `ExcludeCustomCourses`, `MaxPingMs`, `MinPlayers`, `MaxPlayers`, `MaxCourseLength`, `SkipFinalHole`, `MaxMatchProgressPercent`, `LocalRegionOnly`)**:
+- [ ] **Hard filters (`[3. Filters]`: `ClassicOnly`, `RequirePreferredMode`, `ExcludeProGolf`, `ExcludeCustomItems`, `ExcludeDevConsole`, `ExcludeCustomCourses`, `ExcludeBlockedHosts`, `MaxPingMs`, `MinPlayers`, `MaxPlayers`, `MaxCourseLength`, `SkipFinalHole`, `MaxMatchProgressPercent`, `LocalRegionOnly`)**:
   - Set `ClassicOnly = true` and verify custom/Pro Golf/custom-items/dev-console lobbies are excluded (including post-join fresh-attribute validation); test `ExcludeProGolf`, `ExcludeCustomItems`, `ExcludeDevConsole`, and `ExcludeCustomCourses` independently (verifying `ExcludeCustomCourses` still works regardless of `ClassicOnly`).
+  - Set `RequirePreferredMode = true` with `PreferredMode = Teams` (and `FreeForAll`) and verify opposite-mode lobbies are excluded (including post-join fresh-attribute validation), and ignored when `PreferredMode = Any`.
+  - Set `ExcludeBlockedHosts = true` and verify lobbies hosted by players on your Super Battle Golf EOS block list or Steam block list are skipped (and never touched when `ExcludeBlockedHosts = false`).
   - Set `MaxPingMs = 60` and verify higher-ping (and unknown-ping) lobbies are excluded; set `LocalRegionOnly = true` and verify Pass 2 global fallback is skipped.
   - Set `MinPlayers = 2` and `MaxPlayers = 8` and verify lobbies outside `[2, 8]` are excluded; confirm conflicting `MinPlayers > MaxPlayers` logs a debug warning without crashing.
   - Set `SkipFinalHole = true` and verify active lobbies on their final hole (`cur >= len`) are excluded; set `MaxMatchProgressPercent = 70` and verify Hole 8/9 and Hole 14/18 are excluded while Hole 1 of any course (including 3-hole courses) is never skipped.
@@ -35,7 +37,7 @@ Target build: Super Battle Golf `1.5.0-850`.
 - [ ] **Cold-start Steam SDR ping wait**: Launch the game fresh and click `Quickplay` right after EOS login; verify `"Measuring latency..."` appears briefly (up to 5 s) while Steam SDR initializes and ranked lobbies report `(SDR)` pings (or no wait if warmup already finished on the main menu).
 - [ ] **Mirror connect auto-fallback**: When a top candidate accepts EOS join but disconnects during Mirror connect before loading the host's scene (e.g., lobby fills up mid-handshake), verify Quickplay cleanly leaves EOS, caches that lobby for 30 s (without polluting the 120 s `RecentlyLeftLobbies` cooldown), and automatically tries candidate `2/3` without dumping you back on the main menu.
 - [ ] **Offline prompt**: Disconnect / log out of EOS, click `Quickplay`, verify native offline reconnect prompt appears, and verify clicking `Connect` resumes Quickplay after login succeeds.
-- [ ] **Config migration (`0.1.x` / `0.2.0` → `0.3.0`)**: Launch once with a `0.2.0` config (`[2. Preferences] PreferActiveMatches = false`) and once with a legacy `0.1.x` config; verify `PreferActiveMatches` migrates cleanly into `[2. Preferences] PreferredMatchState` (`true` → `ActiveMatches`, `false` → `Any`), legacy keys are stripped, an existing `PreferredMatchState` on disk is never overwritten, and a second launch does not rewrite the `.cfg` file.
+- [ ] **Config migration (`0.1.x` / `0.2.0` → `1.0.0`)**: Launch once with a `0.2.0` config (`[2. Preferences] PreferActiveMatches = false`) and once with a legacy `0.1.x` config; verify `PreferActiveMatches` migrates cleanly into `[2. Preferences] PreferredMatchState` (`true` → `ActiveMatches`, `false` → `Any`), legacy keys are stripped, an existing `PreferredMatchState` on disk is never overwritten, and a second launch does not rewrite the `.cfg` file.
 - [ ] **Stalled EOS `BeingJoined` wait & recovery**: If an EOS `JoinLobby` stalls past 10 s (or after pressing **Cancel** mid-join), verify clicking **Retry** or **Quickplay** immediately shows the cancelable `"Waiting for previous connection to finish..."` modal instead of silently ignoring clicks, resumes cleanly when EOS settles, or recovers stale `BeingJoined` after 25 s.
 - [ ] **Cancel mid-search / mid-join & pre-fade grace**: Press `Cancel`, `Esc`, or gamepad `B` during `"Searching for a lobby..."`, `"Measuring latency..."`, and `"Joining ..."` (including during the `0.5 s` pre-fade grace window on fast EOS joins); verify modal closes, no error appears, canceled lobbies are not penalized in `RecentlyLeftLobbies`, and clicking `Quickplay` again immediately (even during teardown) queues a clean restart.
 - [ ] **No-lobbies-found 4-button modal & Keep Searching queue**: When no eligible lobbies exist (or all attempts fail), verify all 4 buttons appear cleanly and work with mouse and gamepad:

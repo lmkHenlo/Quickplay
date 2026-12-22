@@ -9,7 +9,7 @@ Adds a **Quickplay** button directly above **Start game** on the main menu and a
 ## How it works
 
 - Searches public, non-password lobbies matching your game version and platform/crossplay settings, checking your local region first and automatically expanding worldwide if no strong nearby match is found or if local candidates fail (unless `LocalRegionOnly` is enabled).
-- Uses Steam SDR ping estimates (with `~` timezone fallback) for latency scoring, plus filters for max ping (`MaxPingMs`), player range (`MinPlayers`/`MaxPlayers`), late-match skipping (`SkipFinalHole`, `MaxMatchProgressPercent`), Classic-only (`ClassicOnly`), Pro Golf (`ExcludeProGolf`), custom items (`ExcludeCustomItems`), dev-console (`ExcludeDevConsole`), custom courses (`ExcludeCustomCourses`), and max hole count (`MaxCourseLength`).
+- Uses Steam SDR ping estimates (with `~` timezone fallback) for latency scoring, plus filters for max ping (`MaxPingMs`), player range (`MinPlayers`/`MaxPlayers`), late-match skipping (`SkipFinalHole`, `MaxMatchProgressPercent`), strict mode (`RequirePreferredMode`), Classic-only (`ClassicOnly`), Pro Golf (`ExcludeProGolf`), custom items (`ExcludeCustomItems`), dev-console (`ExcludeDevConsole`), custom courses (`ExcludeCustomCourses`), blocked hosts (`ExcludeBlockedHosts`), and max hole count (`MaxCourseLength`).
 - Supports 3-way match state preference (`ActiveMatches`, `DrivingRange`, `Any`), 4-way lobby size preference (`Any`, `Small`, `Medium`, `Large`), **FreeForAll** / **Teams** / **Any** mode preference, session-scoped host reputation (`HostReputation`: skips hosts who kicked you and penalizes timeout/jittery hosts), bounded near-tie score jitter, and recently-left lobby avoidance (soft penalty or hard-skip via `StrictLobbyHop`).
 - Shows the matched lobby's name, player count, estimated ping (`39 ms` SDR or `~50 ms` TZ), rules preset, and hole progress / Driving Range status while connecting, with a brief `0.5 s` cancel grace window before the loading screen fades in.
 - Automatically tries up to `MaxFallbackAttempts` top-ranked lobbies in a row (default `3`, range `1`–`5`) if a join fails, a lobby closes/locks mid-handshake, or a connection drops before the match loads—and recovers cleanly with a cancelable wait modal if a prior connection is still settling.
@@ -30,10 +30,12 @@ Adds a **Quickplay** button directly above **Start game** on the main menu and a
 | | `RecentlyLeftCooldownSeconds` | `120` | Seconds (`0`–`600`) to avoid rejoining a lobby you just left (`0` = disabled) |
 | | `StrictLobbyHop` | `false` | Hard-skip recently left lobbies during `RecentlyLeftCooldownSeconds` instead of allowing fallback |
 | **`[3. Filters]`** | `ClassicOnly` | `false` | Only join Classic lobbies (overrides `DeprioritizeCustomLobbies`, `ExcludeProGolf`, `ExcludeCustomItems`, and `ExcludeDevConsole`; `ExcludeCustomCourses` stays independent) |
+| | `RequirePreferredMode` | `false` | Only join lobbies matching `PreferredMode` instead of falling back to other modes (ignored when `PreferredMode` is `Any`) |
 | | `ExcludeProGolf` | `false` | Skip Pro Golf preset lobbies (ignored when `ClassicOnly` is `true`) |
 | | `ExcludeCustomItems` | `false` | Skip lobbies using the Custom items preset (ignored when `ClassicOnly` is `true`) |
 | | `ExcludeDevConsole` | `false` | Skip lobbies with Console Commands (cheats) enabled (ignored when `ClassicOnly` is `true`) |
 | | `ExcludeCustomCourses` | `false` | Skip active matches playing a Custom course (independent of `ClassicOnly`) |
+| | `ExcludeBlockedHosts` | `false` | Skip lobbies hosted by players on your Super Battle Golf or Steam block list |
 | | `MaxPingMs` | `0` | Max estimated ping in ms (`0`–`500`; `0` = no limit; also skips unknown-ping lobbies when `> 0`) |
 | | `MinPlayers` | `1` | Minimum current players required in a lobby (`1`–`16`) |
 | | `MaxPlayers` | `0` | Maximum current players allowed in a lobby (`0`–`64`; `0` = no limit) |
@@ -49,7 +51,7 @@ Adds a **Quickplay** button directly above **Start game** on the main menu and a
 | | `HostReputation` | `true` | Session-scoped host tracking: 20 min skip on kicks and 10 min decaying penalties on timeouts or sustained poor/jittery connections |
 | | `DebugLogging` | `false` | Log lobby discovery, ping estimates, scores, and fallback attempts |
 
-Built for Super Battle Golf `1.5.0-850` (Windows Steam / Linux via Proton). Source & issues: [GitHub](https://github.com/lmkHenlo/Quickplay).
+Built for Super Battle Golf `1.5.1-868` (Windows Steam / Linux via Proton). Source & issues: [GitHub](https://github.com/lmkHenlo/Quickplay).
 
 ## License
 
