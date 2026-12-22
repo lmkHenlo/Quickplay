@@ -92,6 +92,7 @@ namespace Quickplay
                     QuickplayController.RecordRecentlyLeftLobby(BEosLobbyManager.CurrentLobby.Id);
                 }
 
+                QuickplayHostReputation.OnClientStopped();
                 QuickplayEosSession.ClearActiveMatchedLobby();
                 QuickplayAutoRequeue.OnClientStopped();
             }
@@ -107,6 +108,11 @@ namespace Quickplay
         {
             try
             {
+                if (!QuickplayController.IsRunning || reason == DisconnectReason.KickedFromLobby)
+                {
+                    QuickplayHostReputation.OnDisconnectReason(reason);
+                }
+
                 return QuickplayAutoRequeue.OnDisconnectReason(reason);
             }
             catch (Exception ex)
@@ -126,6 +132,7 @@ namespace Quickplay
         {
             try
             {
+                QuickplayHostReputation.OnEnteredOnlineClientSession();
                 QuickplayAutoRequeue.OnCourseStartClient();
             }
             catch (Exception ex)
@@ -159,6 +166,7 @@ namespace Quickplay
         {
             try
             {
+                QuickplayHostReputation.OnEnteredOnlineClientSession();
                 QuickplayAutoRequeue.OnDrivingRangeEntered();
             }
             catch (Exception ex)

@@ -94,6 +94,7 @@ namespace Quickplay
 
             LocalizationSettings.SelectedLocaleChanged += OnSelectedLocaleChanged;
             Enabled.SettingChanged += OnEnabledSettingChanged;
+            HostReputation.SettingChanged += OnHostReputationSettingChanged;
 
             Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
         }
@@ -534,12 +535,23 @@ namespace Quickplay
                 Enabled.SettingChanged -= OnEnabledSettingChanged;
             }
 
+            if (HostReputation != null)
+            {
+                HostReputation.SettingChanged -= OnHostReputationSettingChanged;
+            }
+
             LocalizationSettings.SelectedLocaleChanged -= OnSelectedLocaleChanged;
+            QuickplayHostReputation.Cleanup();
             QuickplayAutoRequeue.Cleanup();
             QuickplayController.Cleanup();
             MainMenuQuickplayUI.Cleanup();
             PauseMenuQuickplayUI.Cleanup();
             _harmony?.UnpatchSelf();
+        }
+
+        private static void OnHostReputationSettingChanged(object sender, System.EventArgs e)
+        {
+            QuickplayHostReputation.OnConfigChanged(HostReputation != null && HostReputation.Value);
         }
 
         private static void OnEnabledSettingChanged(object sender, System.EventArgs e)
