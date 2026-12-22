@@ -296,7 +296,7 @@ namespace Quickplay
                 return false;
             }
 
-            if (!Plugin.PreferActiveMatches.Value)
+            if (Plugin.PreferredMatchState.Value != PreferredMatchState.ActiveMatches)
             {
                 return true;
             }
@@ -393,7 +393,7 @@ namespace Quickplay
             bool goodPing = best.EstimatedPingMs >= 0 && best.EstimatedPingMs <= 120;
             bool hasHeadroom = best.OpenSlots >= 2 || best.MaxPlayers <= 2;
 
-            if (Plugin.PreferActiveMatches.Value && !best.IsActiveMatch)
+            if (Plugin.PreferredMatchState.Value == PreferredMatchState.ActiveMatches && !best.IsActiveMatch)
             {
                 return false;
             }

@@ -1,6 +1,6 @@
 {
   "name": "Quickplay",
-  "version_number": "0.2.0",
+  "version_number": "0.3.0",
   "website_url": "https://github.com/lmkHenlo/Quickplay",
   "description": "Adds a Quickplay button to jump straight into the best public lobby, with configurable filters, in-game lobby hopping, and optional auto-requeue.",
   "dependencies": [

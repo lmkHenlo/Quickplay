@@ -119,7 +119,7 @@ namespace Quickplay
             bool hasLocalTimeZone = GameManager.TryGetLocalIANATimeZone(out localTimeZone);
             string localContinent = hasLocalTimeZone ? GetContinent(localTimeZone) : string.Empty;
 
-            bool preferActiveMatches = Plugin.PreferActiveMatches.Value;
+            bool preferActiveMatches = Plugin.PreferredMatchState.Value == PreferredMatchState.ActiveMatches;
             PreferredGameMode preferredMode = Plugin.PreferredMode.Value;
             bool deprioritizeCustom = Plugin.DeprioritizeCustomLobbies.Value;
             bool classicOnly = Plugin.ClassicOnly.Value;

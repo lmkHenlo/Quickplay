@@ -17,12 +17,27 @@ namespace Quickplay
         Any
     }
 
+    public enum PreferredMatchState
+    {
+        ActiveMatches,
+        DrivingRange,
+        Any
+    }
+
+    public enum PreferredLobbySize
+    {
+        Any,
+        Small,
+        Medium,
+        Large
+    }
+
     [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string PluginGuid = "com.lmkhenlo.quickplay";
         public const string PluginName = "Quickplay";
-        public const string PluginVersion = "0.2.0";
+        public const string PluginVersion = "0.3.0";
 
         private const string SectionGeneral = "1. General";
         private const string SectionPreferences = "2. Preferences";
@@ -31,27 +46,35 @@ namespace Quickplay
         private const string SectionAdvanced = "5. Advanced";
 
         private static readonly PropertyInfo OrphanedEntriesProperty =
-            AccessTools.Property(typeof(ConfigFile), "OrphanedEntries");
+            typeof(ConfigFile).GetProperty("OrphanedEntries", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
 
         internal static ManualLogSource Log { get; private set; }
 
         internal static ConfigEntry<bool> Enabled { get; private set; }
         internal static ConfigEntry<PreferredGameMode> PreferredMode { get; private set; }
-        internal static ConfigEntry<bool> PreferActiveMatches { get; private set; }
+        internal static ConfigEntry<PreferredMatchState> PreferredMatchState { get; private set; }
+        internal static ConfigEntry<PreferredLobbySize> PreferredLobbySize { get; private set; }
         internal static ConfigEntry<bool> DeprioritizeCustomLobbies { get; private set; }
         internal static ConfigEntry<int> RecentlyLeftCooldownSeconds { get; private set; }
+        internal static ConfigEntry<bool> StrictLobbyHop { get; private set; }
         internal static ConfigEntry<bool> ClassicOnly { get; private set; }
         internal static ConfigEntry<bool> ExcludeProGolf { get; private set; }
+        internal static ConfigEntry<bool> ExcludeCustomItems { get; private set; }
         internal static ConfigEntry<bool> ExcludeDevConsole { get; private set; }
+        internal static ConfigEntry<bool> ExcludeCustomCourses { get; private set; }
         internal static ConfigEntry<int> MaxPingMs { get; private set; }
         internal static ConfigEntry<int> MinPlayers { get; private set; }
+        internal static ConfigEntry<int> MaxPlayers { get; private set; }
         internal static ConfigEntry<int> MaxCourseLength { get; private set; }
         internal static ConfigEntry<bool> SkipFinalHole { get; private set; }
+        internal static ConfigEntry<int> MaxMatchProgressPercent { get; private set; }
         internal static ConfigEntry<bool> LocalRegionOnly { get; private set; }
         internal static ConfigEntry<bool> AutoRequeueAfterMatch { get; private set; }
         internal static ConfigEntry<bool> AutoRequeueOnTimeout { get; private set; }
+        internal static ConfigEntry<int> AutoRequeueBelowPlayers { get; private set; }
         internal static ConfigEntry<int> AutoRequeueDelaySeconds { get; private set; }
         internal static ConfigEntry<int> MaxFallbackAttempts { get; private set; }
+        internal static ConfigEntry<bool> HostReputation { get; private set; }
         internal static ConfigEntry<bool> DebugLogging { get; private set; }
 
         private Harmony _harmony;
@@ -77,19 +100,24 @@ namespace Quickplay
 
         private void BindAndMigrateConfig()
         {
-            bool previousSaveOnSet = Config.SaveOnConfigSet;
-            Config.SaveOnConfigSet = false;
+            BindAndMigrateConfigFor(Config);
+        }
+
+        internal static void BindAndMigrateConfigFor(ConfigFile config)
+        {
+            bool previousSaveOnSet = config.SaveOnConfigSet;
+            config.SaveOnConfigSet = false;
             bool needsSave = false;
 
             try
             {
-                Dictionary<ConfigDefinition, string> orphans = GetOrphanedEntries(Config);
+                Dictionary<ConfigDefinition, string> orphans = GetOrphanedEntries(config);
                 HashSet<ConfigDefinition> existingOnDisk = orphans != null && orphans.Count > 0
                     ? new HashSet<ConfigDefinition>(orphans.Keys)
                     : null;
 
                 // 1. General
-                Enabled = Config.Bind(
+                Enabled = config.Bind(
                     SectionGeneral,
                     "Enabled",
                     true,
@@ -97,28 +125,35 @@ namespace Quickplay
                 );
 
                 // 2. Preferences
-                PreferredMode = Config.Bind(
+                PreferredMode = config.Bind(
                     SectionPreferences,
                     "PreferredMode",
                     PreferredGameMode.FreeForAll,
                     "Game mode to prioritize when ranking lobbies (FreeForAll, Teams, or Any for no mode preference)."
                 );
 
-                PreferActiveMatches = Config.Bind(
+                PreferredMatchState = config.Bind(
                     SectionPreferences,
-                    "PreferActiveMatches",
-                    true,
-                    "Prioritize lobbies actively playing a course over lobbies waiting on the Driving Range."
+                    "PreferredMatchState",
+                    global::Quickplay.PreferredMatchState.ActiveMatches,
+                    "Match state to prioritize when ranking lobbies (ActiveMatches favors live courses, DrivingRange favors pre-course lobbies, Any treats both equally)."
                 );
 
-                DeprioritizeCustomLobbies = Config.Bind(
+                PreferredLobbySize = config.Bind(
+                    SectionPreferences,
+                    "PreferredLobbySize",
+                    global::Quickplay.PreferredLobbySize.Any,
+                    "Preferred player count tier when ranking lobbies (Any uses the default populated-lobby curve, Small favors 2-6p, Medium favors 6-12p, Large favors 10+p)."
+                );
+
+                DeprioritizeCustomLobbies = config.Bind(
                     SectionPreferences,
                     "DeprioritizeCustomLobbies",
                     true,
                     "Prefer Classic lobbies over Custom, Pro Golf, custom-item, and Console Commands lobbies while still allowing them as fallbacks (ignored when ClassicOnly is true)."
                 );
 
-                RecentlyLeftCooldownSeconds = Config.Bind(
+                RecentlyLeftCooldownSeconds = config.Bind(
                     SectionPreferences,
                     "RecentlyLeftCooldownSeconds",
                     120,
@@ -128,29 +163,50 @@ namespace Quickplay
                     )
                 );
 
+                StrictLobbyHop = config.Bind(
+                    SectionPreferences,
+                    "StrictLobbyHop",
+                    false,
+                    "Hard-skip lobbies in your RecentlyLeftCooldownSeconds window instead of allowing them as a fallback when no other lobby is available."
+                );
+
                 // 3. Filters
-                ClassicOnly = Config.Bind(
+                ClassicOnly = config.Bind(
                     SectionFilters,
                     "ClassicOnly",
                     false,
-                    "Only join Classic lobbies, skipping all Custom, Pro Golf, custom-item, and Console Commands lobbies (overrides DeprioritizeCustomLobbies, ExcludeProGolf, and ExcludeDevConsole)."
+                    "Only join Classic lobbies, skipping all Custom, Pro Golf, custom-item, and Console Commands lobbies (overrides DeprioritizeCustomLobbies, ExcludeProGolf, ExcludeCustomItems, and ExcludeDevConsole; ExcludeCustomCourses remains independent)."
                 );
 
-                ExcludeProGolf = Config.Bind(
+                ExcludeProGolf = config.Bind(
                     SectionFilters,
                     "ExcludeProGolf",
                     false,
                     "Skip lobbies using the Pro Golf rules preset (ignored when ClassicOnly is true)."
                 );
 
-                ExcludeDevConsole = Config.Bind(
+                ExcludeCustomItems = config.Bind(
+                    SectionFilters,
+                    "ExcludeCustomItems",
+                    false,
+                    "Skip lobbies using the Custom items preset without blocking custom-rules lobbies (ignored when ClassicOnly is true)."
+                );
+
+                ExcludeDevConsole = config.Bind(
                     SectionFilters,
                     "ExcludeDevConsole",
                     false,
                     "Skip lobbies with Console Commands (cheats) enabled without blocking other custom lobbies (ignored when ClassicOnly is true)."
                 );
 
-                MaxPingMs = Config.Bind(
+                ExcludeCustomCourses = config.Bind(
+                    SectionFilters,
+                    "ExcludeCustomCourses",
+                    false,
+                    "Skip active matches playing a Custom course (independent of ClassicOnly)."
+                );
+
+                MaxPingMs = config.Bind(
                     SectionFilters,
                     "MaxPingMs",
                     0,
@@ -160,7 +216,7 @@ namespace Quickplay
                     )
                 );
 
-                MinPlayers = Config.Bind(
+                MinPlayers = config.Bind(
                     SectionFilters,
                     "MinPlayers",
                     1,
@@ -170,7 +226,17 @@ namespace Quickplay
                     )
                 );
 
-                MaxCourseLength = Config.Bind(
+                MaxPlayers = config.Bind(
+                    SectionFilters,
+                    "MaxPlayers",
+                    0,
+                    new ConfigDescription(
+                        "Maximum number of players currently in a lobby allowed to join (0 = no limit).",
+                        new AcceptableValueRange<int>(0, 64)
+                    )
+                );
+
+                MaxCourseLength = config.Bind(
                     SectionFilters,
                     "MaxCourseLength",
                     0,
@@ -180,14 +246,24 @@ namespace Quickplay
                     )
                 );
 
-                SkipFinalHole = Config.Bind(
+                SkipFinalHole = config.Bind(
                     SectionFilters,
                     "SkipFinalHole",
                     false,
                     "Skip active matches that are already on their final hole."
                 );
 
-                LocalRegionOnly = Config.Bind(
+                MaxMatchProgressPercent = config.Bind(
+                    SectionFilters,
+                    "MaxMatchProgressPercent",
+                    0,
+                    new ConfigDescription(
+                        "Skip active matches whose completed hole percentage meets or exceeds this threshold (0 = disabled; Hole 1 is always 0% completed and never skipped).",
+                        new AcceptableValueRange<int>(0, 99)
+                    )
+                );
+
+                LocalRegionOnly = config.Bind(
                     SectionFilters,
                     "LocalRegionOnly",
                     false,
@@ -195,32 +271,42 @@ namespace Quickplay
                 );
 
                 // 4. Auto-Requeue
-                AutoRequeueAfterMatch = Config.Bind(
+                AutoRequeueAfterMatch = config.Bind(
                     SectionAutoRequeue,
                     "AfterMatch",
                     true,
                     "Automatically leave Quickplay lobbies and find a new match when a course ends, the host aborts mid-course, or the host closes the lobby (Quickplay lobbies only)."
                 );
 
-                AutoRequeueOnTimeout = Config.Bind(
+                AutoRequeueOnTimeout = config.Bind(
                     SectionAutoRequeue,
                     "OnTimeout",
                     false,
                     "Also auto-requeue when disconnected from a Quickplay lobby due to a host timeout (requires AfterMatch = true; kicks remain manual)."
                 );
 
-                AutoRequeueDelaySeconds = Config.Bind(
+                AutoRequeueBelowPlayers = config.Bind(
+                    SectionAutoRequeue,
+                    "BelowPlayers",
+                    0,
+                    new ConfigDescription(
+                        "Auto-requeue if a Quickplay lobby drops from above this player count down to or below it (0 = disabled; active range 2-16 because live client lobbies always include the host; independent of AfterMatch).",
+                        new AcceptableValueRange<int>(0, 16)
+                    )
+                );
+
+                AutoRequeueDelaySeconds = config.Bind(
                     SectionAutoRequeue,
                     "DelaySeconds",
                     5,
                     new ConfigDescription(
-                        "Seconds to wait with a cancelable countdown before auto-requeuing when AfterMatch is enabled (0 = requeue immediately without loading the Driving Range).",
+                        "Seconds to wait with a cancelable countdown before auto-requeuing when an auto-requeue trigger fires (0 = requeue immediately).",
                         new AcceptableValueRange<int>(0, 15)
                     )
                 );
 
                 // 5. Advanced
-                MaxFallbackAttempts = Config.Bind(
+                MaxFallbackAttempts = config.Bind(
                     SectionAdvanced,
                     "MaxFallbackAttempts",
                     3,
@@ -230,7 +316,14 @@ namespace Quickplay
                     )
                 );
 
-                DebugLogging = Config.Bind(
+                HostReputation = config.Bind(
+                    SectionAdvanced,
+                    "HostReputation",
+                    true,
+                    "Remember kicked hosts (20 min hard skip) and penalize hosts with timeouts or sustained poor/jittery connections for the current game session."
+                );
+
+                DebugLogging = config.Bind(
                     SectionAdvanced,
                     "DebugLogging",
                     false,
@@ -238,31 +331,31 @@ namespace Quickplay
                 );
 
                 int migrated = MigrateLegacyConfigEntries(orphans, existingOnDisk);
-                if (migrated > 0)
+                if (migrated > 0 && Log != null)
                 {
-                    Log.LogInfo($"Migrated {migrated} legacy config setting(s) to the numbered section layout.");
+                    Log.LogInfo($"Migrated {migrated} legacy config setting(s) to the current layout.");
                 }
 
-                needsSave = migrated > 0 || !AllBoundEntriesExistedOnDisk(existingOnDisk);
+                needsSave = migrated > 0 || !AllBoundEntriesExistedOnDisk(config, existingOnDisk);
             }
             finally
             {
-                Config.SaveOnConfigSet = previousSaveOnSet;
+                config.SaveOnConfigSet = previousSaveOnSet;
                 if (previousSaveOnSet && needsSave)
                 {
-                    Config.Save();
+                    config.Save();
                 }
             }
         }
 
-        private bool AllBoundEntriesExistedOnDisk(HashSet<ConfigDefinition> existingOnDisk)
+        private static bool AllBoundEntriesExistedOnDisk(ConfigFile config, HashSet<ConfigDefinition> existingOnDisk)
         {
             if (existingOnDisk == null || existingOnDisk.Count == 0)
             {
                 return false;
             }
 
-            foreach (ConfigDefinition def in Config.Keys)
+            foreach (ConfigDefinition def in config.Keys)
             {
                 if (!existingOnDisk.Contains(def))
                 {
@@ -286,7 +379,7 @@ namespace Quickplay
             }
             catch (Exception ex)
             {
-                Log.LogWarning($"Could not inspect orphaned config entries for migration: {ex.Message}");
+                Log?.LogWarning($"Could not inspect orphaned config entries for migration: {ex.Message}");
                 return null;
             }
         }
@@ -304,7 +397,7 @@ namespace Quickplay
 
             if (MigrateEntry(orphans, existingOnDisk, "General", "Enabled", Enabled)) migrated++;
             if (MigrateEntry(orphans, existingOnDisk, "Matchmaking", "PreferredMode", PreferredMode)) migrated++;
-            if (MigrateEntry(orphans, existingOnDisk, "Matchmaking", "PreferActiveMatches", PreferActiveMatches)) migrated++;
+            migrated += MigratePreferActiveMatches(orphans, existingOnDisk);
             if (MigrateEntry(orphans, existingOnDisk, "Matchmaking", "DeprioritizeCustomLobbies", DeprioritizeCustomLobbies)) migrated++;
             if (MigrateEntry(orphans, existingOnDisk, "Matchmaking", "RecentlyLeftCooldownSeconds", RecentlyLeftCooldownSeconds)) migrated++;
             if (MigrateEntry(orphans, existingOnDisk, "Matchmaking", "ClassicOnly", ClassicOnly)) migrated++;
@@ -322,6 +415,57 @@ namespace Quickplay
             if (MigrateEntry(orphans, existingOnDisk, "Debug", "DebugLogging", DebugLogging)) migrated++;
 
             return migrated;
+        }
+
+        private static int MigratePreferActiveMatches(
+            Dictionary<ConfigDefinition, string> orphans,
+            HashSet<ConfigDefinition> existingOnDisk)
+        {
+            ConfigDefinition v02Def = new ConfigDefinition(SectionPreferences, "PreferActiveMatches");
+            ConfigDefinition v01Def = new ConfigDefinition("Matchmaking", "PreferActiveMatches");
+
+            bool hasV02 = orphans.TryGetValue(v02Def, out string v02Raw);
+            bool hasV01 = orphans.TryGetValue(v01Def, out string v01Raw);
+            if (!hasV02 && !hasV01)
+            {
+                return 0;
+            }
+
+            bool targetAlreadyOnDisk = existingOnDisk != null
+                && existingOnDisk.Contains(PreferredMatchState.Definition);
+
+            if (!targetAlreadyOnDisk)
+            {
+                string rawValue = hasV02 ? v02Raw : v01Raw;
+                if (!string.IsNullOrEmpty(rawValue))
+                {
+                    if (bool.TryParse(rawValue.Trim(), out bool preferActive))
+                    {
+                        PreferredMatchState.Value = preferActive
+                            ? global::Quickplay.PreferredMatchState.ActiveMatches
+                            : global::Quickplay.PreferredMatchState.Any;
+                    }
+                    else
+                    {
+                        Log?.LogWarning($"Could not parse legacy PreferActiveMatches='{rawValue}'; keeping default.");
+                    }
+                }
+            }
+
+            int count = 0;
+            if (hasV02)
+            {
+                orphans.Remove(v02Def);
+                count++;
+            }
+
+            if (hasV01)
+            {
+                orphans.Remove(v01Def);
+                count++;
+            }
+
+            return count;
         }
 
         private static bool MigrateEntry(
@@ -353,7 +497,7 @@ namespace Quickplay
                         }
                         else
                         {
-                            Log.LogWarning($"Could not parse legacy boolean config entry [{oldSection}] {oldKey}='{rawValue}'; keeping default.");
+                            Log?.LogWarning($"Could not parse legacy boolean config entry [{oldSection}] {oldKey}='{rawValue}'; keeping default.");
                         }
                     }
                     else
@@ -363,7 +507,7 @@ namespace Quickplay
                 }
                 catch (Exception ex)
                 {
-                    Log.LogWarning($"Failed to migrate legacy config entry [{oldSection}] {oldKey}='{rawValue}': {ex.Message}");
+                    Log?.LogWarning($"Failed to migrate legacy config entry [{oldSection}] {oldKey}='{rawValue}': {ex.Message}");
                 }
             }
 
