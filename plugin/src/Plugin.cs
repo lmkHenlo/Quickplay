@@ -37,7 +37,7 @@ namespace Quickplay
     {
         public const string PluginGuid = "com.lmkhenlo.quickplay";
         public const string PluginName = "Quickplay";
-        public const string PluginVersion = "0.3.0";
+        public const string PluginVersion = "1.0.0";
 
         private const string SectionGeneral = "1. General";
         private const string SectionPreferences = "2. Preferences";
@@ -58,10 +58,12 @@ namespace Quickplay
         internal static ConfigEntry<int> RecentlyLeftCooldownSeconds { get; private set; }
         internal static ConfigEntry<bool> StrictLobbyHop { get; private set; }
         internal static ConfigEntry<bool> ClassicOnly { get; private set; }
+        internal static ConfigEntry<bool> RequirePreferredMode { get; private set; }
         internal static ConfigEntry<bool> ExcludeProGolf { get; private set; }
         internal static ConfigEntry<bool> ExcludeCustomItems { get; private set; }
         internal static ConfigEntry<bool> ExcludeDevConsole { get; private set; }
         internal static ConfigEntry<bool> ExcludeCustomCourses { get; private set; }
+        internal static ConfigEntry<bool> ExcludeBlockedHosts { get; private set; }
         internal static ConfigEntry<int> MaxPingMs { get; private set; }
         internal static ConfigEntry<int> MinPlayers { get; private set; }
         internal static ConfigEntry<int> MaxPlayers { get; private set; }
@@ -179,6 +181,13 @@ namespace Quickplay
                     "Only join Classic lobbies, skipping all Custom, Pro Golf, custom-item, and Console Commands lobbies (overrides DeprioritizeCustomLobbies, ExcludeProGolf, ExcludeCustomItems, and ExcludeDevConsole; ExcludeCustomCourses remains independent)."
                 );
 
+                RequirePreferredMode = config.Bind(
+                    SectionFilters,
+                    "RequirePreferredMode",
+                    false,
+                    "Only join lobbies matching [2. Preferences] PreferredMode instead of falling back to other modes (ignored when PreferredMode is Any)."
+                );
+
                 ExcludeProGolf = config.Bind(
                     SectionFilters,
                     "ExcludeProGolf",
@@ -205,6 +214,13 @@ namespace Quickplay
                     "ExcludeCustomCourses",
                     false,
                     "Skip active matches playing a Custom course (independent of ClassicOnly)."
+                );
+
+                ExcludeBlockedHosts = config.Bind(
+                    SectionFilters,
+                    "ExcludeBlockedHosts",
+                    false,
+                    "Skip lobbies hosted by players on your Super Battle Golf or Steam block list."
                 );
 
                 MaxPingMs = config.Bind(

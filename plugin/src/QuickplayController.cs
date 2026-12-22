@@ -706,8 +706,12 @@ namespace Quickplay
                     continue;
                 }
 
-                // Check host multiplayer sanctions (mirroring BNetworkManager.ConnectToServer).
-                bool hostSanctioned = await CheckHostSanctionAsync(joinedOwner, ct);
+                // Check host multiplayer sanctions (mirroring BNetworkManager.ConnectToServer) and optional block list in parallel.
+                UniTask<bool> sanctionTask = CheckHostSanctionAsync(joinedOwner, ct);
+                UniTask<bool> blockedTask = QuickplayBlockedHosts.IsEnabled
+                    ? QuickplayBlockedHosts.IsJoinedHostBlockedAsync(joinedOwner, ct)
+                    : UniTask.FromResult(false);
+                (bool hostSanctioned, bool hostBlocked) = await UniTask.WhenAll(sanctionTask, blockedTask);
                 if (ct.IsCancellationRequested || mainMenu == null)
                 {
                     await QuickplayEosSession.SafeLeaveCurrentLobbyAsync();
@@ -723,6 +727,14 @@ namespace Quickplay
                         LobbyBrowser.AddSanctionedLobbyCode(joinCode);
                     }
 
+                    RecordFailedLobby(candidate.Lobby.Id);
+                    await QuickplayEosSession.SafeLeaveCurrentLobbyAsync();
+                    continue;
+                }
+
+                if (hostBlocked)
+                {
+                    Plugin.LogDebug($"Candidate {candidate.Lobby.Id} host is on your block list; leaving lobby and trying next candidate.");
                     RecordFailedLobby(candidate.Lobby.Id);
                     await QuickplayEosSession.SafeLeaveCurrentLobbyAsync();
                     continue;

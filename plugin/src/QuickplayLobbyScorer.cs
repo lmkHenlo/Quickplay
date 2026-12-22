@@ -132,10 +132,15 @@ namespace Quickplay
             bool deprioritizeCustom = Plugin.DeprioritizeCustomLobbies.Value;
             bool strictLobbyHop = Plugin.StrictLobbyHop.Value;
             bool classicOnly = Plugin.ClassicOnly.Value;
+            bool requirePreferredMode = Plugin.RequirePreferredMode != null && Plugin.RequirePreferredMode.Value;
             bool excludeProGolf = Plugin.ExcludeProGolf.Value;
             bool excludeCustomItems = Plugin.ExcludeCustomItems.Value;
             bool excludeDevConsole = Plugin.ExcludeDevConsole.Value;
             bool excludeCustomCourses = Plugin.ExcludeCustomCourses.Value;
+            bool excludeBlockedHosts = QuickplayBlockedHosts.IsEnabled;
+            QuickplayBlockedHosts.BlockedHostSnapshot blockedHosts = excludeBlockedHosts
+                ? QuickplayBlockedHosts.CaptureSnapshot()
+                : default;
             int maxPingMs = Mathf.Clamp(Plugin.MaxPingMs.Value, 0, 500);
             int minPlayers = Mathf.Clamp(Plugin.MinPlayers.Value, 1, 16);
             int maxPlayersFilter = Mathf.Clamp(Plugin.MaxPlayers.Value, 0, 64);
@@ -160,6 +165,12 @@ namespace Quickplay
                         excludedByFailureCacheCount++;
                     }
 
+                    continue;
+                }
+
+                if (excludeBlockedHosts && QuickplayBlockedHosts.IsOwnerBlockedFromCache(lobby.OwnerId, blockedHosts))
+                {
+                    filteredOutByConfigCount++;
                     continue;
                 }
 
@@ -207,6 +218,12 @@ namespace Quickplay
                 }
 
                 GameMode gameMode = ParseGameMode(lobby);
+                if (requirePreferredMode && !MatchesPreferredMode(gameMode, preferredMode))
+                {
+                    filteredOutByConfigCount++;
+                    continue;
+                }
+
                 bool isTeams = gameMode == GameMode.Teams;
 
                 LobbyRuleFlags ruleFlags = ReadRuleFlags(lobby);
@@ -406,7 +423,31 @@ namespace Quickplay
                 }
             }
 
+            if (Plugin.RequirePreferredMode != null
+                && Plugin.RequirePreferredMode.Value
+                && Plugin.PreferredMode != null
+                && !MatchesPreferredMode(ParseGameMode(lobby), Plugin.PreferredMode.Value))
+            {
+                rejectReason = $"lobby game mode changed and no longer matches PreferredMode ({Plugin.PreferredMode.Value})";
+                return false;
+            }
+
             rejectReason = null;
+            return true;
+        }
+
+        internal static bool MatchesPreferredMode(GameMode gameMode, PreferredGameMode preferredMode)
+        {
+            if (preferredMode == PreferredGameMode.Teams)
+            {
+                return gameMode == GameMode.Teams;
+            }
+
+            if (preferredMode == PreferredGameMode.FreeForAll)
+            {
+                return gameMode != GameMode.Teams;
+            }
+
             return true;
         }
 
