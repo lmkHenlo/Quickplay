@@ -37,7 +37,6 @@ namespace Quickplay
         };
 
         private static readonly FieldInfo StartGameButtonField = AccessTools.Field(typeof(MainMenu), "startGameButton");
-        private static readonly FieldInfo LobbyInitMenuField = AccessTools.Field(typeof(MainMenu), "lobbyInitializationMenu");
 
         private static GameObject _quickplayObject;
         private static TextMeshProUGUI[] _quickplayLabels;
@@ -90,16 +89,6 @@ namespace Quickplay
                     _quickplayLabels[i].text = text;
                 }
             }
-        }
-
-        internal static LobbyInitializationMenu GetLobbyInitializationMenu(MainMenu mainMenu)
-        {
-            if (mainMenu == null || LobbyInitMenuField == null)
-            {
-                return null;
-            }
-
-            return LobbyInitMenuField.GetValue(mainMenu) as LobbyInitializationMenu;
         }
 
         internal static void Inject(MainMenu mainMenu)

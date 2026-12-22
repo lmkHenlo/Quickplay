@@ -51,6 +51,7 @@ namespace Quickplay
         private static bool _suppressedLowPopForCurrentLobby;
         private static bool _userLeftWakeup;
         private static bool _userLeftSubscribed;
+        private static bool _ownsCountdownModal;
         private static FullScreenMessage _cachedMessageInstance;
         private static TMP_Text _cachedMessageText;
 
@@ -73,6 +74,7 @@ namespace Quickplay
             _peakSessionPlayers = 0;
             _suppressedLowPopForCurrentLobby = false;
             _userLeftWakeup = false;
+            _ownsCountdownModal = false;
             _pendingMainMenuAction = PendingMainMenuAction.None;
         }
 
@@ -97,7 +99,22 @@ namespace Quickplay
             _peakSessionPlayers = 0;
             _suppressedLowPopForCurrentLobby = false;
             _userLeftWakeup = false;
+            _ownsCountdownModal = false;
             _pendingMainMenuAction = PendingMainMenuAction.None;
+        }
+
+        internal static void OnPluginDisabled()
+        {
+            bool hideModal = _ownsCountdownModal;
+            _ownsCountdownModal = false;
+            _pendingMainMenuAction = PendingMainMenuAction.None;
+            _pendingDrivingRangeCountdown = false;
+            CancelActiveCountdown("Quickplay disabled in config");
+            StopLowPopulationMonitor();
+            if (hideModal && !FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
+            {
+                FullScreenMessage.Hide();
+            }
         }
 
         internal static void CancelActiveCountdown(string reason)
@@ -506,6 +523,7 @@ namespace Quickplay
                 }
 
                 bool decided = false;
+                _ownsCountdownModal = true;
                 FullScreenMessage.Show(
                     new FullScreenMessage.MessageOptions(FormatDrivingRangeMessage(delaySeconds), QuickplayLocalization.Get(QuickplayTextKey.Quickplay), false),
                     new FullScreenMessage.ButtonEntry(
@@ -518,6 +536,13 @@ namespace Quickplay
                             }
 
                             decided = true;
+                            _ownsCountdownModal = false;
+                            if (Plugin.Enabled != null && !Plugin.Enabled.Value)
+                            {
+                                FullScreenMessage.Hide();
+                                return;
+                            }
+
                             Plugin.LogDebug("User selected 'Find Now' on Driving Range auto-requeue prompt.");
                             CancelActiveCountdown("User chose Find Now");
                             _pendingMainMenuAction = PendingMainMenuAction.ImmediateRequeue;
@@ -537,6 +562,7 @@ namespace Quickplay
                             }
 
                             decided = true;
+                            _ownsCountdownModal = false;
                             Plugin.LogDebug("User selected 'Stay in Lobby' on Driving Range auto-requeue prompt.");
                             CancelActiveCountdown("User chose Stay in Lobby");
                             FullScreenMessage.Hide();
@@ -721,6 +747,7 @@ namespace Quickplay
                 }
 
                 bool decided = false;
+                _ownsCountdownModal = true;
                 FullScreenMessage.Show(
                     new FullScreenMessage.MessageOptions(FormatMainMenuDisconnectMessage(action, delaySeconds), QuickplayLocalization.Get(QuickplayTextKey.Quickplay), false),
                     new FullScreenMessage.ButtonEntry(
@@ -733,6 +760,13 @@ namespace Quickplay
                             }
 
                             decided = true;
+                            _ownsCountdownModal = false;
+                            if (Plugin.Enabled != null && !Plugin.Enabled.Value)
+                            {
+                                FullScreenMessage.Hide();
+                                return;
+                            }
+
                             Plugin.LogDebug($"User selected 'Find Now' on {action} prompt.");
                             CancelActiveCountdown($"User chose Find Now ({action})");
                             FullScreenMessage.Hide();
@@ -752,6 +786,7 @@ namespace Quickplay
                             }
 
                             decided = true;
+                            _ownsCountdownModal = false;
                             Plugin.LogDebug($"User canceled {action} on main menu.");
                             CancelActiveCountdown($"User canceled ({action})");
                             FullScreenMessage.Hide();
@@ -1138,6 +1173,7 @@ namespace Quickplay
                 }
 
                 bool decided = false;
+                _ownsCountdownModal = true;
                 FullScreenMessage.Show(
                     new FullScreenMessage.MessageOptions(FormatLowPopulationMessage(initialPlayers, delaySeconds), QuickplayLocalization.Get(QuickplayTextKey.Quickplay), false),
                     new FullScreenMessage.ButtonEntry(
@@ -1150,6 +1186,13 @@ namespace Quickplay
                             }
 
                             decided = true;
+                            _ownsCountdownModal = false;
+                            if (Plugin.Enabled != null && !Plugin.Enabled.Value)
+                            {
+                                FullScreenMessage.Hide();
+                                return;
+                            }
+
                             Plugin.LogDebug("User selected 'Find Now' on low-population auto-requeue prompt.");
                             CancelActiveCountdown("User chose Find Now (low population)");
                             _pendingMainMenuAction = PendingMainMenuAction.LowPopulationImmediateRequeue;
@@ -1169,6 +1212,7 @@ namespace Quickplay
                             }
 
                             decided = true;
+                            _ownsCountdownModal = false;
                             _suppressedLowPopForCurrentLobby = true;
                             Plugin.LogDebug("User selected 'Stay in Lobby' on low-population auto-requeue prompt; suppressing further low-population prompts in this lobby.");
                             CancelActiveCountdown("User chose Stay in Lobby (low population)");
@@ -1192,6 +1236,11 @@ namespace Quickplay
 
                         if (BNetworkManager.IsChangingScene || !IsLoadingScreenIdle())
                         {
+                            if (!FullScreenMessage.IsDisplayingError && FullScreenMessage.IsDisplayingAnyMessage)
+                            {
+                                FullScreenMessage.Hide();
+                            }
+
                             return "scene transition started";
                         }
 
@@ -1367,6 +1416,7 @@ namespace Quickplay
             if (ReferenceEquals(_countdownCts, cts))
             {
                 _countdownCts = null;
+                _ownsCountdownModal = false;
             }
 
             try

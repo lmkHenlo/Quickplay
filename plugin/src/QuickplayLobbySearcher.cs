@@ -418,13 +418,7 @@ namespace Quickplay
                 return false;
             }
 
-            PreferredGameMode preferredMode = Plugin.PreferredMode.Value;
-            if (preferredMode == PreferredGameMode.Teams && best.GameMode != GameMode.Teams)
-            {
-                return false;
-            }
-
-            if (preferredMode == PreferredGameMode.FreeForAll && best.GameMode == GameMode.Teams)
+            if (!QuickplayLobbyScorer.MatchesPreferredMode(best.GameMode, Plugin.PreferredMode.Value))
             {
                 return false;
             }

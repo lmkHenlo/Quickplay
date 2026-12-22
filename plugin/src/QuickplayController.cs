@@ -1258,6 +1258,7 @@ namespace Quickplay
             if (!FullScreenMessage.SuppressClearOnNonOfflineSceneLoad)
             {
                 _lastProgressMessage = null;
+                _ownsProgressModal = false;
                 FullScreenMessage.Hide();
             }
         }

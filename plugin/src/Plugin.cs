@@ -567,7 +567,9 @@ namespace Quickplay
 
         private static void OnHostReputationSettingChanged(object sender, System.EventArgs e)
         {
-            QuickplayHostReputation.OnConfigChanged(HostReputation != null && HostReputation.Value);
+            bool enabled = (Enabled == null || Enabled.Value)
+                && (HostReputation != null && HostReputation.Value);
+            QuickplayHostReputation.OnConfigChanged(enabled);
         }
 
         private static void OnEnabledSettingChanged(object sender, System.EventArgs e)
@@ -575,10 +577,11 @@ namespace Quickplay
             bool enabled = Enabled != null && Enabled.Value;
             if (!enabled)
             {
-                QuickplayAutoRequeue.CancelActiveCountdown("Quickplay disabled in config");
+                QuickplayAutoRequeue.OnPluginDisabled();
                 QuickplayController.CancelActiveSession("Quickplay disabled in config");
             }
 
+            QuickplayHostReputation.OnConfigChanged(enabled && (HostReputation == null || HostReputation.Value));
             MainMenuQuickplayUI.SetVisible(enabled);
             PauseMenuQuickplayUI.RefreshVisibilityIfActive();
         }

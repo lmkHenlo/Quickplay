@@ -46,7 +46,8 @@ namespace Quickplay
 
         private static bool IsEnabled()
         {
-            return Plugin.HostReputation == null || Plugin.HostReputation.Value;
+            return (Plugin.Enabled == null || Plugin.Enabled.Value)
+                && (Plugin.HostReputation == null || Plugin.HostReputation.Value);
         }
 
         internal static void Cleanup()
